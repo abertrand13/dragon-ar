@@ -14,7 +14,7 @@
       __t.sense(y+n,-z); __t.tick(1/60);
       const p=__t.D.root.position;
       if (t>5){
-        if (i%20===0&&Math.abs(y)<1){ d.n++; d.seen+=__t.inFrame()?1:0; }
+        if (i%10===0&&Math.abs(y)<4){ d.n++; d.seen+=__t.inFrame()?1:0; }
         if (ax==null){ ax=p.x; az=p.z; }
         d.move=Math.max(d.move,Math.hypot(p.x-ax,p.z-az));
         const q=Math.hypot(p.x-cam.position.x,p.z-cam.position.z); d.min=Math.min(d.min,q); d.max=Math.max(d.max,q);

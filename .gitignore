@@ -1,1 +1,5 @@
+# Phone recordings can show the inside of a home, and this repo is public
 dragon-test-*
+test/recordings/
+test/.cache/
+__pycache__/

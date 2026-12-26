@@ -887,7 +887,7 @@ $('go').onclick=async()=>{
 };
 if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,camHeading,arrived,yawOff,mode,stops}),headingOf,onOri,set:(p,h)=>{pos=p;camHeading=h;},
   // For test/anchor.js: a camera with no screen, so placement can be tested on its own
-  openReplay, startRec, grade, recFile:()=>lastFile, inFrame(){                       // true if every point of her is really on screen
+  at(lat,lng){ simPos={lat,lng}; pos=null; }, openReplay, startRec, grade, recFile:()=>lastFile, inFrame(){                       // true if every point of her is really on screen
     D.root.updateMatrixWorld(true); camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert(); const q=new THREE.Vector3(); let ok=true;
     D.root.traverse(o=>{ if(!ok||!o.isMesh||o.isInstancedMesh||o.renderOrder<0) return; const p=o.geometry.attributes.position; for(let i=0;i<p.count;i+=3){ q.fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld).project(camera); if(Math.abs(q.x)>1||Math.abs(q.y)>1){ ok=false; return; } } });
     return ok; }, closest:()=>closest(),
