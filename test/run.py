@@ -90,6 +90,9 @@ def main():
                 check(name + ' (she may step back to fit)', x['moved_m'] < 1.5 and x['fully_on_screen'] == '100%', x)
             else:
                 check(name, x['moved_m'] <= .05 and x['fully_on_screen'] == '100%', x)
+        m = g.evaluate((ROOT / 'test' / 'slither.js').read_text())
+        check('slither: her body follows the path her head made', m['off_path_pct'] < 10, f"{m['off_path_pct']}% off")
+        check('slither: starts at the head, which sways less than her body', 4 < m['head_sway_cm'] < m['body_sway_cm'] and m['head_turn_deg'] > 20, m)
         near = r['closest she comes (m)']
         check('closest distance is sensible for her size', 1.1 < near < 2, f'{near} m')
 
@@ -133,7 +136,10 @@ def main():
             L=Math.hypot(e[8],e[10]), M=Math.hypot(c.x-p.x,c.z-p.z);
           __w.push([performance.now()/1000,__t.state?__t.state():'?',180-D.root.rotation.y*180/Math.PI,__t.st().camHeading,(e[8]*(c.x-p.x)+e[10]*(c.z-p.z))/L/M,D.tailLag?D.tailLag():0]); requestAnimationFrame(go); }; go(); }''')
         wrap = lambda d: (d + 540) % 360 - 180
-        g.keyboard.down('w'); g.wait_for_timeout(3500); f = g.evaluate(face)
+        g.evaluate('''()=>{ window.__go=null; const t0=__t.time(); let seen=false; const f=()=>{ if(__t.st().camHeading==null) return; seen=seen||__t.state()!=='sit';
+            if(!seen) window.__t0=__t.time(); if(seen&&__t.D.walking()>.9&&-Math.cos(__t.D.root.rotation.y)>.8){ __go=__t.time()-__t0; return; } requestAnimationFrame(f); }; f(); }''')
+        g.keyboard.down('w'); g.wait_for_timeout(3500); f = g.evaluate(face); s = g.evaluate('__go')
+        check('springs from sitting into walking', s is not None and s < .7, f'{s:.2f} s' if s else 'never')
         check('leads the way even with no target set', f > .8, f'{f:.2f}')
         g.evaluate('__w.length=0'); g.keyboard.down('ArrowRight'); g.wait_for_timeout(1300); g.keyboard.up('ArrowRight'); g.wait_for_timeout(4000)
         W = g.evaluate('__w'); turned = wrap(W[-1][3] - W[0][3]); heading = [wrap(w[2] - W[0][3]) for w in W]
