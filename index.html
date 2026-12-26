@@ -110,7 +110,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '4';                 // set by ship.sh
+const VERSION = '5';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -235,7 +235,7 @@ function makeDragon(){
       const u=(s-.32)/.68, a=Math.PI*(1+2.7*u), R=.2+.24*smooth(0,.6,u)+.1*smooth(.85,1,u);
       o.set(Math.sin(a)*R, .29-.18*smooth(0,.5,u)+(.2+.05*Math.sin(t*2.4))*smooth(.8,1,u), Math.cos(a)*R);
     }
-    o.y+=Math.sin(t*1.9)*.012*(1-s);
+    o.y+=Math.sin(t*1.9)*.012*(1-s)+.055*smooth(.56,.68,s)*(1-smooth(.72,.86,s));   // hips lifted onto the legs
   }
   function run(o,s,t){                                   // travelling: a wave that rolls from head to tail
     const k=smooth(.06,.4,s);
@@ -255,7 +255,7 @@ function makeDragon(){
     const g=new THREE.Group(); body.add(g);
     add(g,ball,jade,0,-.025,0,.045,.06,.055); add(g,ball,deep,side*.02,-.09,.01,.026,.05,.028); add(g,ball,jade,side*.022,-.135,.03,.036,.022,.05);
     for (const c of [-1,0,1]) add(g,cone,horn,side*.022+c*.022,-.14,.065,.01,.022,.01).rotation.x=1.5;
-    legs.push({g,i:Math.round(s*(N-1)),side,front:s<.3});
+    legs.push({g,side,front:s<.3});
   }
 
   /* Wings: two hinged panels each, so they can fold along her back. Built for one side and mirrored. */
@@ -272,7 +272,7 @@ function makeDragon(){
     return {base,inner,outer,side};
   });
   let open=0, beat=0;
-  const wingAt=Math.round(.25*(N-1)), rest=new THREE.Quaternion(), qa=new THREE.Quaternion(), qb=new THREE.Quaternion();
+  const wingAt=Math.round(.25*(N-1)), rest=new THREE.Quaternion(), qb=new THREE.Quaternion();
 
   /* Head */
   const head=new THREE.Group(); body.add(head); head.scale.setScalar(.95);
@@ -346,15 +346,12 @@ function makeDragon(){
       frame(5,0,m4); scarf.quaternion.setFromRotationMatrix(m4.makeBasis(S[5],T[5],one.copy(U[5]).negate())); scarf.position.copy(P[5]);
       scarfTail.rotation.x=-.15+Math.sin(t*3)*.1+go*.5;
       for (const L of legs){
-        const i=L.i, r=girth(i/(N-1)); L.g.position.copy(P[i]).addScaledVector(S[i],L.side*r*.85);
+        // Hips ride on the side of the coil that runs forward, so there's a leg on each side of her body and both feet point ahead.
+        const k=smooth(0,1,Math.max(go,fun)), f=(L.front?.2:lerp(.7,.6,k))*(N-1), i=Math.floor(f), r=girth(f/(N-1));
+        L.g.position.lerpVectors(P[i],P[i+1],f-i).addScaledVector(S[i],L.side*r*(L.front?.85:lerp(1.05,.85,k)));
         const flat=Math.hypot(T[i].x,T[i].z), step=Math.sin(phase*1.6+(L.side>0?Math.PI:0)+(L.front?0:1.6))*.6;
         L.g.rotation.set(0,flat>.25?Math.atan2(T[i].x,T[i].z):0,0);
-        L.g.rotateX(lerp(step,.95+step*.2,air)*go-(L.front?.7*(1-go):0)); L.g.rotateZ(L.side*.25);
-        if (!L.front){                                     // sitting: back feet stick out in front of the coil
-          const k=smooth(0,1,Math.max(go,fun)), a=L.side*.62;
-          qa.setFromEuler(new THREE.Euler(0,a,0)); L.g.quaternion.slerpQuaternions(qa,qb.copy(L.g.quaternion),k);
-          L.g.position.lerpVectors(one.set(Math.sin(a)*.46,.155,Math.cos(a)*.46),A.copy(L.g.position),k); L.g.scale.setScalar(1.2-.2*k);
-        }
+        L.g.rotateX(lerp(step,.95+step*.2,air)*go-(L.front?.7*(1-go):0)); L.g.rotateZ(L.side*.25*(L.front?1:k));
       }
 
       // Wings: spread in the air, folded on the ground, with a stretch every so often
