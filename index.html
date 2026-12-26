@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Follow the dragon</title>
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-title" content="Dragon">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+  :root { --ink:#1d2b24; --paper:#fff8ea; --green:#2f8f5b; --ember:#f0702a; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; overflow:hidden; background:#16241d; color:var(--paper);
+    font:16px/1.4 ui-rounded,"SF Pro Rounded",system-ui,sans-serif; -webkit-user-select:none; user-select:none; }
+  [hidden] { display:none !important; }
+  #video,#stage { position:fixed; inset:0; width:100%; height:100%; }
+  #video { object-fit:cover; }
+  #stage { touch-action:none; }
+  body.sim { background:linear-gradient(#8fb4cf 0 50%,#6d7470 50%); }
+  button { font:inherit; font-weight:700; border:0; border-radius:14px; padding:13px 18px; background:var(--paper); color:var(--ink); }
+  button:active { transform:scale(.97); }
+  button.go { background:var(--ember); color:#2a0f00; }
+  button.quiet { background:rgba(255,248,234,.16); color:var(--paper); }
+
+  #start { position:fixed; inset:0; z-index:5; background:#16241d; overflow:auto;
+    padding:max(28px,env(safe-area-inset-top)) 24px max(20px,env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:14px; }
+  #start h1 { font-size:38px; line-height:1.05; margin:auto 0 0; }
+  #start p { margin:0; max-width:36ch; }
+  #start label { display:flex; gap:10px; align-items:center; }
+  #start input[type=checkbox] { width:22px; height:22px; accent-color:var(--ember); }
+  #start small { margin-top:auto; font-size:12px; opacity:.75; }
+  #start a { color:inherit; }
+  #err { color:#ffc3a3; }
+
+  #hud { position:fixed; inset:0; z-index:3; pointer-events:none; }
+  #hud button,#hud input { pointer-events:auto; }
+  #nav { position:absolute; top:max(14px,env(safe-area-inset-top)); left:14px; right:14px; display:flex; align-items:center; gap:12px;
+    background:rgba(22,36,29,.82); border-radius:18px; padding:10px 14px; }
+  #needle { width:38px; height:38px; flex:none; }
+  #where { flex:1; min-width:0; } #where b { display:block; font-size:20px; }
+  #where span { font-size:14px; opacity:.85; }
+  #bubble { position:absolute; left:0; top:0; max-width:240px; background:var(--paper); color:var(--ink); font-weight:600;
+    border-radius:16px; padding:10px 14px; }
+  #edge { position:absolute; top:45%; background:var(--ember); color:#2a0f00; font-weight:800; padding:12px 14px; border-radius:14px; }
+  #dock { position:absolute; left:14px; right:14px; bottom:max(16px,env(safe-area-inset-bottom)); display:flex; flex-wrap:wrap; gap:10px; justify-content:center; }
+  #dock input { font:inherit; font-size:16px; flex:1 1 100%; border:0; border-radius:14px; padding:13px; min-width:0; }
+  #debug { position:absolute; left:14px; top:100px; background:rgba(0,0,0,.7); font:12px/1.5 ui-monospace,monospace; padding:10px; border-radius:10px; white-space:pre; }
+  #debug button { padding:8px 10px; margin:6px 6px 0 0; font-size:12px; border-radius:8px; }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js"}}</script>
+</head>
+<body>
+<video id="video" playsinline muted autoplay hidden></video>
+<canvas id="stage"></canvas>
+
+<div id="hud" hidden>
+  <div id="nav">
+    <svg id="needle" viewBox="-20 -20 40 40" aria-hidden="true"><path d="M0-17 12 14 0 7-12 14Z" fill="#f0702a"/></svg>
+    <div id="where"><b id="dist">Finding you…</b><span id="sub"></span></div>
+    <button id="dbgBtn" class="quiet" aria-label="Show debug numbers">⚙︎</button>
+  </div>
+  <div id="debug" hidden><span id="dbgText"></span><br><button data-n="-5">compass −5°</button><button data-n="5">compass +5°</button></div>
+  <div id="bubble" hidden></div>
+  <div id="edge" hidden></div>
+  <div id="dock"></div>
+</div>
+
+<div id="start">
+  <h1>Follow the dragon</h1>
+  <p>Allow camera, motion and location when asked. Then hold the phone up in portrait.</p>
+  <p>Stop walking before you look at the screen near a street.</p>
+  <label><input type="checkbox" id="slam" checked> Stand the dragon on the ground (turn off if it's dark or jittery)</label>
+  <p id="err" role="alert"></p>
+  <button class="go" id="go">Wake the dragon</button>
+  <small><b id="ver"></b><br>AR tracking by the 8th Wall engine, © Niantic Spatial, Inc., used under the
+    <a href="https://github.com/8thwall/engine/blob/main/LICENSE">8th Wall engine license</a> and provided without warranty.</small>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ============================== EDIT THIS PART ============================== */
+// The tour. Leave empty for test mode. Get coordinates by long-pressing in Google Maps.
+// `via` = corners to walk through on the way, in order.
+const STOPS = [
+  // { name:'Donut shop', lat:40.0000, lng:-73.0000, via:[[40.0001,-73.0002]], say:'I smell sugar.', arrive:'We made it! Go in!' },
+];
+const CFG = {
+  arriveM: 25,          // how close counts as "there"
+  viaM: 18,             // how close counts as reaching a corner
+  testAheadM: 100,      // how far away the test target lands
+  compassFix: -12.5,    // magnetic north to true north in NYC, in degrees
+  ahead: 3.4,           // how far in front of you the dragon flies, in meters
+};
+/* =========================================================================== */
+
+const VERSION = '1';                 // set by ship.sh
+const $ = id => document.getElementById(id);
+$('ver').textContent = `Version ${VERSION}`;
+// Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
+fetch(`version.txt?t=${Date.now()}`,{cache:'no-store'}).then(r=>r.ok?r.text():'').then(t=>{
+  const live=t.trim(), u=new URL(location.href);
+  if (!/^\d+$/.test(live) || live===VERSION || u.searchParams.get('v')===live || $('go').disabled) return;
+  u.searchParams.set('v',live); location.replace(u);
+}).catch(()=>{});
+const Q = new URLSearchParams(location.search);
+const SIM = Q.has('sim');           // ?sim : try it on a laptop with the arrow keys
+const RAD = Math.PI/180;
+const wrap = d => ((d + 540) % 360 + 360) % 360 - 180;   // to -180..180
+const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
+const store = { get(k){ try { return localStorage.getItem(k); } catch { return null; } }, set(k,v){ try { localStorage.setItem(k,v); } catch {} } };
+
+/* ---------- geo ---------- */
+function distM(a,b){
+  const x=(b.lng-a.lng)*RAD*Math.cos((a.lat+b.lat)/2*RAD), y=(b.lat-a.lat)*RAD;
+  return Math.hypot(x,y)*6371000;
+}
+function bearing(a,b){
+  return Math.atan2((b.lng-a.lng)*Math.cos((a.lat+b.lat)/2*RAD), b.lat-a.lat)/RAD;
+}
+function project(p,hdg,m){
+  return { lat:p.lat+m*Math.cos(hdg*RAD)/111195, lng:p.lng+m*Math.sin(hdg*RAD)/(111195*Math.cos(p.lat*RAD)) };
+}
+const pretty = m => { const ft=m*3.281; return ft<1000 ? `${Math.round(ft/10)*10} ft` : `${(ft/5280).toFixed(1)} mi`; };
+
+/* ---------- sensors ---------- */
+let pos=null;                 // {lat,lng,acc}
+let camHeading=null;          // compass direction the camera looks, degrees
+let compassFix = parseFloat(store.get('compassFix') ?? CFG.compassFix);
+let ori=null;                 // latest orientation, drives the camera in hover mode
+let alphaOff=null;            // iOS: links gyro yaw to north
+let gpsError='';
+
+// Compass direction of the back camera for a given phone orientation. Null if aimed nearly straight up or down.
+function headingOf(alpha,beta,gamma){
+  const a=alpha*RAD,b=beta*RAD,g=gamma*RAD;
+  const x=-(Math.cos(a)*Math.sin(g)+Math.sin(a)*Math.sin(b)*Math.cos(g));
+  const y=-(Math.sin(a)*Math.sin(g)-Math.cos(a)*Math.sin(b)*Math.cos(g));
+  return Math.hypot(x,y)<0.25 ? null : Math.atan2(x,y)/RAD;
+}
+function onOri(e){
+  if (e.alpha==null) return;
+  if (!e.absolute || !ori || ori.abs) ori={a:e.alpha,b:e.beta,g:e.gamma,abs:!!e.absolute};
+  if (e.webkitCompassHeading!=null && e.webkitCompassHeading>=0){
+    // The iPhone compass reading is only trusted while the phone is tipped back, then the gyro carries it.
+    if (e.beta>5 && e.beta<65 && Math.abs(e.gamma)<30){
+      const want=wrap(360-e.webkitCompassHeading-e.alpha);
+      alphaOff = alphaOff==null ? want : wrap(alphaOff+wrap(want-alphaOff)*0.05);
+    }
+    if (alphaOff!=null) camHeading=headingOf(e.alpha+alphaOff,e.beta,e.gamma) ?? camHeading;
+  } else if (e.absolute || e.type==='deviceorientationabsolute'){
+    camHeading=headingOf(e.alpha,e.beta,e.gamma) ?? camHeading;
+  }
+}
+async function askMotion(){
+  const asks=[];
+  for (const E of [window.DeviceOrientationEvent,window.DeviceMotionEvent])
+    if (E && E.requestPermission) asks.push(E.requestPermission());
+  const got=await Promise.all(asks);
+  if (got.some(r=>r!=='granted')) throw new Error('Motion access was turned down. Close this tab, open the link again and tap Allow.');
+  addEventListener('deviceorientation',onOri);
+  addEventListener('deviceorientationabsolute',onOri);
+}
+function watchGps(){
+  if (!navigator.geolocation){ gpsError='This browser has no location access'; return; }
+  navigator.geolocation.watchPosition(p=>{
+    gpsError='';
+    const n={lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy};
+    // Trust sharp fixes more than vague ones.
+    const k = pos ? clamp(12/n.acc,0.15,0.8) : 1;
+    pos = pos ? {lat:pos.lat+(n.lat-pos.lat)*k, lng:pos.lng+(n.lng-pos.lng)*k, acc:n.acc} : n;
+    checkArrival();
+  }, e=>{ gpsError = e.code===1 ? 'Location is blocked for this site' : 'Waiting for GPS'; },
+  {enableHighAccuracy:true,maximumAge:1000,timeout:20000});
+}
+
+/* ---------- the dragon ---------- */
+function makeDragon(){
+  const mat=(c,o={})=>new THREE.MeshStandardMaterial({color:c,roughness:.75,flatShading:true,...o});
+  const green=mat('#37a869'), dark=mat('#1f7a4b'), cream=mat('#ffe9b8'), ember=mat('#f0702a',{side:THREE.DoubleSide}),
+        horn=mat('#fff3d6'), black=mat('#14201a',{roughness:.2}), white=mat('#ffffff',{roughness:.3}), red=mat('#c8343a');
+  const root=new THREE.Group(), body=new THREE.Group(); root.add(body);
+  const add=(p,geo,m,x=0,y=0,z=0,sx=1,sy=sx,sz=sx)=>{ const o=new THREE.Mesh(geo,m); o.position.set(x,y,z); o.scale.set(sx,sy,sz); p.add(o); return o; };
+  const ball=new THREE.IcosahedronGeometry(1,2), cone=new THREE.ConeGeometry(1,2,6);
+
+  add(body,ball,green,0,0,0,.25,.26,.33);
+  add(body,ball,cream,0,-.05,.06,.2,.225,.29);
+  const spikes=(p,pts)=>pts.forEach(([y,z,s,r])=>{ add(p,cone,ember,0,y,z,s*.5,s,s).rotation.x=r; });
+  spikes(body,[[.27,.06,.06,-.2],[.25,-.1,.06,-.5],[.19,-.23,.05,-.9]]);
+
+  add(body,ball,green,0,.17,.24,.15,.17,.14);
+  const scarf=add(body,new THREE.TorusGeometry(.135,.045,8,18),red,0,.23,.27); scarf.rotation.x=1.25;
+  const scarfTail=add(body,new THREE.BoxGeometry(.07,.2,.03),red,.1,.12,.37); scarfTail.rotation.set(-.2,0,.25);
+
+  const head=new THREE.Group(); head.position.set(0,.4,.33); body.add(head);
+  add(head,ball,green,0,.05,0,.2,.185,.19);
+  add(head,ball,green,0,-.005,.17,.13,.09,.13);
+  const jaw=new THREE.Group(); jaw.position.set(0,-.05,.06); head.add(jaw);
+  add(jaw,ball,cream,0,-.015,.1,.11,.045,.12);
+  for (const s of [-1,1]){
+    add(head,ball,white,s*.115,.1,.115,.066,.076,.05);
+    add(head,ball,black,s*.123,.1,.15,.04,.052,.03);
+    add(head,ball,white,s*.112,.125,.175,.013);
+    add(head,ball,dark,s*.045,.05,.275,.018);
+    const h=add(head,cone,horn,s*.1,.25,-.08,.035,.085,.035); h.rotation.set(-.55,0,-s*.25);
+    const ear=add(head,cone,ember,s*.215,.08,-.05,.025,.075,.06); ear.rotation.set(-.3,0,-s*1.25);
+    for (const z of [.13,-.15]){
+      add(body,ball,green,s*.17,-.17,z,.08,.12,.09);
+      add(body,ball,dark,s*.18,-.28,z+.03,.07,.045,.1);
+    }
+  }
+  spikes(head,[[.25,.02,.05,-.1]]);
+
+  const tail=[]; let parent=body, r=.15;
+  for (let i=0;i<7;i++){
+    const j=new THREE.Group(); j.position.set(0,i?0:-.03,i?-.125:-.25); parent.add(j);
+    add(j,ball,green,0,0,-.05,r,r,.11); if(i<6) spikes(j,[[r+.015,-.05,.035,-.5]]);
+    r*=.79; tail.push(j); parent=j;
+  }
+  const tip=add(parent,cone,ember,0,0,-.17,.09,.09,.02); tip.rotation.x=-Math.PI/2;
+
+  const wing=s=>{
+    const pivot=new THREE.Group(); pivot.position.set(s*.16,.16,-.02); body.add(pivot);
+    const sh=new THREE.Shape(); sh.moveTo(0,0); sh.lineTo(.3,.3); sh.lineTo(.72,.2);
+    sh.quadraticCurveTo(.56,.06,.56,-.1); sh.quadraticCurveTo(.4,-.04,.32,-.2); sh.quadraticCurveTo(.2,-.08,0,-.14); sh.closePath();
+    const m=add(pivot,new THREE.ShapeGeometry(sh,6),ember); m.scale.x=s; m.rotation.x=-1.1;
+    const bone=(x1,y1,x2,y2)=>{ const L=Math.hypot(x2-x1,y2-y1); const b=add(m,new THREE.CylinderGeometry(.012,.018,L,5),dark,(x1+x2)/2,(y1+y2)/2,0); b.rotation.z=Math.atan2(y2-y1,x2-x1)-Math.PI/2; };
+    bone(0,0,.3,.3); bone(.3,.3,.72,.2); bone(.3,.3,.56,-.1); bone(.3,.3,.32,-.2);
+    return pivot;
+  };
+  const wings=[wing(-1),wing(1)];
+
+  const shadow=new THREE.Mesh(new THREE.CircleGeometry(.4,24),new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:.28,depthWrite:false}));
+  shadow.rotation.x=-Math.PI/2;
+
+  const sparks=[]; const sparkGroup=new THREE.Group();
+  for (let i=0;i<60;i++){
+    const m=new THREE.Mesh(new THREE.IcosahedronGeometry(1,0),new THREE.MeshBasicMaterial({color:'#ffb02e',transparent:true}));
+    m.visible=false; m.userData={life:0,v:new THREE.Vector3()}; sparkGroup.add(m); sparks.push(m);
+  }
+  let next=0;
+  const hot=new THREE.Color('#ffe27a'), cool=new THREE.Color('#e0401a'), dir=new THREE.Vector3(), quat=new THREE.Quaternion();
+  const D={ root,body,head,shadow,sparkGroup,speed:0,fire:0,spin:0,party:0,look:0,
+    update(dt,t){
+      const flap=t*(6+Math.min(6,this.speed*4)+this.party*3), f=Math.sin(flap);
+      wings[0].rotation.z=-f*.65-.15; wings[1].rotation.z=f*.65+.15;
+      body.position.y=-f*.035+Math.sin(t*1.7)*.05;
+      body.rotation.x=lerp(body.rotation.x,clamp(this.speed*.12,0,.45),dt*4);
+      this.spin=Math.max(0,this.spin-dt*.9);
+      body.rotation.y=(1-Math.cos(this.spin*Math.PI))/2*Math.PI*4;
+      head.rotation.y=lerp(head.rotation.y,this.look,dt*4);
+      head.rotation.x=lerp(head.rotation.x,this.fire>0?-.25:Math.sin(t*1.1)*.06,dt*5);
+      jaw.rotation.x=lerp(jaw.rotation.x,this.fire>0?.6:.04,dt*10);
+      scarfTail.rotation.x=-.2+f*.15;
+      tail.forEach((j,i)=>{ j.rotation.y=Math.sin(t*2.2-i*.6)*.17*(1+this.party); j.rotation.x=i?.1:.12; });
+      if (this.fire>0){
+        this.fire-=dt; head.getWorldQuaternion(quat);
+        for (let k=0;k<2;k++){
+          const s=sparks[next++%sparks.length]; s.visible=true; s.userData.life=1;
+          s.position.set(0,-.03,.32); head.localToWorld(s.position); sparkGroup.worldToLocal(s.position);
+          dir.set((Math.random()-.5)*.35,.12+(Math.random()-.5)*.3,1).applyQuaternion(quat);
+          s.userData.v.copy(dir).multiplyScalar(1.5+Math.random()*.6);
+        }
+      }
+      for (const s of sparks) if (s.visible){
+        const u=s.userData; u.life-=dt*1.7; if (u.life<=0){ s.visible=false; continue; }
+        s.position.addScaledVector(u.v,dt); s.scale.setScalar(.03+(1-u.life)*.09);
+        s.material.color.lerpColors(cool,hot,u.life); s.material.opacity=Math.min(1,u.life*1.6);
+      }
+    } };
+  return D;
+}
+const lerp=(a,b,k)=>a+(b-a)*clamp(k,0,1);
+
+/* ---------- route ---------- */
+let stops=STOPS.map(s=>({...s})), idx=0, via=0, arrived=false, near=0;
+const stop=()=>stops[idx];
+const goal=()=>{ const s=stop(); if(!s) return null; const v=(s.via||[])[via]; return v?{lat:v[0],lng:v[1],corner:true}:s; };
+function setTest(p,name){ stops=[{name,lat:p.lat,lng:p.lng}]; idx=via=near=0; arrived=false; say('Got it. This way!'); D.spin=1; dock(); }
+function checkArrival(){
+  const g=goal(); if(!g||arrived||!pos) return;
+  const ok=distM(pos,g)<(g.corner?CFG.viaM:CFG.arriveM) && pos.acc<50;
+  near=ok?near+1:0;                       // two fixes in a row, so one bad reading can't set it off
+  if (near<2) return;
+  near=0;
+  if (g.corner){ via++; say('Turn here! Follow me.'); D.spin=1; } else arrive();
+}
+function arrive(){
+  if (arrived||!stop()) return;
+  arrived=true; D.spin=1; D.fire=2.2; D.party=1;
+  say(stop().arrive||'We made it!',8000); navigator.vibrate?.([80,60,160]); dock();
+}
+function nextStop(){
+  D.party=0; arrived=false; via=near=0; idx++;
+  if (idx>=stops.length && !STOPS.length){ stops=[]; idx=0; say('Where to next?'); }
+  else if (!stop()) say('That was the whole tour!',10000);
+  else say(stop().say||`Next up: ${stop().name}`);
+  dock();
+}
+function dock(typing){
+  const d=$('dock'); d.replaceChildren();
+  const b=(t,c,f)=>{ const e=document.createElement('button'); e.textContent=t; e.className=c; e.onclick=f; d.append(e); return e; };
+  if (arrived) b(idx+1<stops.length?'Next stop':STOPS.length?'Finish':'Again','go',nextStop);
+  else if (stop()) b("I'm here!",'',arrive);
+  else if (STOPS.length) return;
+  else if (typing){
+    const i=document.createElement('input'); i.placeholder='40.71400, -73.96100'; i.setAttribute('aria-label','Coordinates'); d.append(i); i.focus();
+    b('Cancel','quiet',()=>dock());
+    b('Go there','go',()=>{ const m=i.value.match(/(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)/);
+      if(!m||Math.abs(m[1])>90||Math.abs(m[2])>180) return say('I need two numbers, like 40.714, -73.961');
+      setTest({lat:+m[1],lng:+m[2]},'Your spot'); });
+  } else {
+    b(`Hide treasure ${pretty(CFG.testAheadM)} ahead`,'go',()=>{
+      if(!pos) return say("I don't know where we are yet. Give GPS a moment.");
+      if(camHeading==null) return say('Tip the phone back, like reading a map, for a second.');
+      setTest(project(pos,camHeading+compassFix,CFG.testAheadM),'Test treasure'); });
+    b('Paste coordinates','',()=>dock(true));
+  }
+}
+
+/* ---------- speech ---------- */
+let sayUntil=0;
+function say(t,ms=4500){ $('bubble').textContent=t; $('bubble').hidden=false; sayUntil=performance.now()+ms; }
+
+/* ---------- per-frame ---------- */
+const D=makeDragon();
+let scene,camera,mode='',yawOff=null,yawAge=0,placed=false,clock=0,moving=false;
+const v=new THREE.Vector3(), want=new THREE.Vector3(), vel=new THREE.Vector3(), camDir=new THREE.Vector3(), spot=new THREE.Vector3();
+let faceYaw=0;
+
+function stage(s,c){
+  scene=s; camera=c;
+  s.add(new THREE.HemisphereLight('#ffffff','#8a7f70',2.2));
+  const sun=new THREE.DirectionalLight('#fff1da',2); sun.position.set(2,5,3); s.add(sun);
+  s.add(D.root,D.shadow,D.sparkGroup); D.shadow.visible=mode==='slam';
+}
+function tick(dt){
+  dt=Math.min(dt,.05); clock+=dt;
+  camera.updateMatrixWorld(); camera.getWorldDirection(camDir);
+  const camYaw=Math.atan2(camDir.x,-camDir.z)/RAD, flat=Math.hypot(camDir.x,camDir.z)>.3;
+
+  // Learn how the AR world is turned relative to true north: quickly at first, then slowly to ride out compass noise.
+  if (camHeading!=null && flat){
+    const w=wrap(camHeading+compassFix-camYaw); yawAge+=dt;
+    yawOff = yawOff==null ? w : wrap(yawOff+wrap(w-yawOff)*clamp(dt/(yawAge<2?.3:3),0,1));
+  }
+  const g=goal(), d=g&&pos?distM(pos,g):null, brg=g&&pos?bearing(pos,g):null;
+  const guiding=brg!=null&&yawOff!=null&&!arrived;
+
+  // With nowhere to go, it stays near the middle of your view
+  if (!guiding&&!arrived&&flat&&(!placed||Math.abs(wrap(camYaw-faceHold))>12)) faceHold=camYaw;
+  // Where the dragon wants to be
+  if (!arrived||!placed){
+    const h=(guiding?brg-yawOff:faceHold)*RAD;
+    want.set(camera.position.x+Math.sin(h)*CFG.ahead, camera.position.y-.25, camera.position.z-Math.cos(h)*CFG.ahead);
+    spot.copy(want);
+  } else {
+    want.copy(spot); want.y=mode==='slam'?.36:camera.position.y-.75;
+  }
+  if (!placed && flat){ D.root.position.copy(want).add(v.set(0,2.5,0)); placed=true; }
+  // Circles around you instead of flying through you
+  const cx=camera.position.x, cz=camera.position.z, now=Math.atan2(D.root.position.x-cx,D.root.position.z-cz)/RAD,
+        turn=wrap(Math.atan2(want.x-cx,want.z-cz)/RAD-now);
+  if (Math.abs(turn)>50){ const a=(now+Math.sign(turn)*50)*RAD; want.x=cx+Math.sin(a)*CFG.ahead; want.z=cz+Math.cos(a)*CFG.ahead; }
+  // On the ground it holds its spot until you catch up, so small GPS jitters don't drag it around.
+  const off=v.copy(want).sub(D.root.position).length();
+  if (off>(mode==='slam'?1.1:.25)) moving=true; else if (off<.08) moving=false;
+  if (moving||arrived){ vel.lerp(v.multiplyScalar(1.6).clampLength(0,3.2),clamp(dt*4,0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
+  D.root.position.addScaledVector(vel,dt); D.speed=Math.hypot(vel.x,vel.z);
+
+  // Faces the way to go, and turns to look at you between flights
+  const toCam=Math.atan2(camera.position.x-D.root.position.x,camera.position.z-D.root.position.z);
+  const glance=!guiding||(clock%7)<3;
+  const target=glance?toCam:Math.PI-(brg-yawOff)*RAD;
+  faceYaw+=wrap((target-faceYaw)/RAD)*RAD*clamp(dt*3,0,1); D.root.rotation.y=faceYaw;
+  D.look=glance?0:Math.sin(clock)*.3;
+  D.shadow.position.set(D.root.position.x,.01,D.root.position.z);
+  D.shadow.scale.setScalar(clamp(1.4-D.root.position.y*.35,.5,1.3));
+  D.update(dt,clock);
+
+  hud(d,brg,g,camYaw);
+}
+let faceHold=0;
+function hud(d,brg,g,camYaw){
+  $('dist').textContent = arrived?"You're here":d!=null?pretty(d):gpsError||(pos?'Pick a spot':'Finding you…');
+  $('sub').textContent = !arrived&&camHeading==null?'Tip the phone back, like reading a map':
+    g?(g.corner?`Corner on the way to ${stop().name}`:stop().name):(pos?`GPS good to about ${pretty(pos.acc)}`:'');
+  $('needle').style.transform = brg!=null&&yawOff!=null&&!arrived?`rotate(${wrap(brg-yawOff-camYaw)}deg)`:'';
+  $('needle').style.opacity = brg!=null&&yawOff!=null&&!arrived?1:.25;
+
+  // Speech bubble above the head, or a nudge if the dragon is out of frame
+  D.head.getWorldPosition(v); v.y+=.4;
+  const behind=v.clone().sub(camera.position).dot(camDir)<0; v.project(camera);
+  const seen=!behind&&Math.abs(v.x)<1.05, b=$('bubble'), e=$('edge');
+  if (performance.now()>sayUntil) b.hidden=true;
+  if (!b.hidden){
+    const w=b.offsetWidth,h=b.offsetHeight;
+    const x=seen?(v.x*.5+.5)*innerWidth:innerWidth/2, y=seen?(-v.y*.5+.5)*innerHeight:innerHeight*.35;
+    b.style.transform=`translate(${clamp(x-w/2,12,innerWidth-w-12)}px,${clamp(y-h,96,innerHeight-h-110)}px)`;
+  }
+  e.hidden=seen;
+  if (!seen){
+    const rel=wrap(Math.atan2(D.root.position.x-camera.position.x,-(D.root.position.z-camera.position.z))/RAD-camYaw);
+    e.textContent=rel>0?'Dragon →':'← Dragon'; e.style.left=rel>0?'auto':'12px'; e.style.right=rel>0?'12px':'auto';
+  }
+  if (!$('debug').hidden) $('dbgText').textContent=
+    `mode      ${mode}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
+    `to target ${brg==null?'-':Math.round((brg+360)%360)}°  ${d==null?'':Math.round(d)+' m'}\ncompass   ${compassFix>0?'+':''}${compassFix}°`;
+}
+
+/* ---------- mode 1: 8th Wall, dragon stays put in the world ---------- */
+const xrReady = SIM ? null : new Promise((ok,no)=>{
+  if (window.XR8) return ok(window.XR8);
+  addEventListener('xrloaded',()=>ok(window.XR8),{once:true});
+  const s=document.createElement('script'); s.async=true; s.crossOrigin='anonymous'; s.dataset.preloadChunks='slam';
+  s.src='https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1.0.0/dist/xr.js';
+  s.onerror=()=>no(new Error('tracking engine did not load')); document.head.append(s);
+});
+xrReady?.catch(()=>{});
+const timeout=(p,ms,what)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error(what)),ms))]);
+async function runSlam(){
+  const XR8=await timeout(xrReady,20000,'tracking engine took too long to load');
+  await timeout(Promise.resolve(XR8.loadChunk?.('slam')),20000,'tracking engine took too long to load');
+  window.THREE={...THREE};
+  mode='slam';
+  let settle; const started=new Promise((ok,no)=>{ settle={ok,no}; });
+  let last=0;
+  XR8.addCameraPipelineModules([
+    XR8.GlTextureRenderer.pipelineModule(),
+    XR8.Threejs.pipelineModule(),
+    XR8.XrController.pipelineModule(),
+    { name:'dragon',
+      onStart(){
+        const x=XR8.Threejs.xrScene(); x.camera.position.set(0,1.5,0); stage(x.scene,x.camera);
+        XR8.XrController.updateCameraProjectionMatrix({origin:x.camera.position,facing:x.camera.quaternion});
+        last=performance.now(); settle.ok();
+      },
+      onUpdate(){ const n=performance.now(); if(camera) tick((n-last)/1000); last=n; },
+      onCameraStatusChange({status}){ if(status==='failed') settle.no(new Error('camera')); },
+      onException(e){ console.error(e); settle.no(e instanceof Error?e:new Error(String(e))); },
+    },
+  ]);
+  const c=$('stage'), fit=()=>{ c.width=innerWidth*Math.min(2,devicePixelRatio); c.height=innerHeight*Math.min(2,devicePixelRatio); };
+  fit(); addEventListener('resize',fit);
+  XR8.run({canvas:c,allowedDevices:XR8.XrConfig.device().MOBILE});
+  await timeout(started,20000,'tracking did not start');
+}
+
+/* ---------- mode 2: plain camera and motion sensors, dragon hovers ---------- */
+async function runHover(){
+  mode='hover';
+  if (SIM) document.body.classList.add('sim');
+  else {
+    const vid=$('video');
+    vid.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+    vid.hidden=false; await vid.play();
+  }
+  // Fresh canvas: the other mode may already hold this one's drawing context.
+  const old=$('stage'), c=old.cloneNode(); old.replaceWith(c); listenTaps(c);
+  const r=new THREE.WebGLRenderer({canvas:c,alpha:true,antialias:true}); r.setPixelRatio(Math.min(2,devicePixelRatio));
+  const cam=new THREE.PerspectiveCamera(60,1,.05,100); cam.position.set(0,1.5,0);
+  const fit=()=>{ r.setSize(innerWidth,innerHeight,false); cam.aspect=innerWidth/innerHeight; cam.updateProjectionMatrix(); };
+  fit(); addEventListener('resize',fit); placed=false; yawOff=null; yawAge=0;
+  const s=new THREE.Scene(); stage(s,cam);
+  const eu=new THREE.Euler(), back=new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2), q=new THREE.Quaternion();
+  let last=performance.now();
+  r.setAnimationLoop(()=>{
+    const n=performance.now(), dt=(n-last)/1000; last=n;
+    if (SIM){ simStep(dt); cam.rotation.set(-.03,-camHeading*RAD,0,'YXZ'); }
+    else if (ori){ eu.set(ori.b*RAD,ori.a*RAD,-ori.g*RAD,'YXZ'); q.setFromEuler(eu).multiply(back); cam.quaternion.slerp(q,.5); }
+    tick(dt); r.render(s,cam);
+  });
+}
+
+/* ---------- laptop simulator (?sim) ---------- */
+const keys={}; let simFix=0;
+function simStep(dt){
+  camHeading=wrap(camHeading+((keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0))*70*dt);
+  const go=(keys.ArrowUp?1:0)-(keys.ArrowDown?1:0);
+  if (go) pos={...project(pos,camHeading,go*12*dt),acc:8};
+  simFix+=dt; if (simFix>.5){ simFix=0; checkArrival(); }
+}
+
+/* ---------- tap the dragon ---------- */
+const ray=new THREE.Raycaster(), tap=new THREE.Vector2();
+function listenTaps(c){ c.addEventListener('pointerdown',e=>{
+  if (!camera) return;
+  tap.set(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2); ray.setFromCamera(tap,camera);
+  if (ray.intersectObject(D.root,true).length){ D.fire=1.3; if(D.spin<=0) D.spin=1; say(['Rawr.','That tickles!','Behold. Fire.','Snack break?'][Math.random()*4|0],2500); }
+}); }
+listenTaps($('stage'));
+
+$('dbgBtn').onclick=()=>{ $('debug').hidden=!$('debug').hidden; };
+$('debug').onclick=e=>{ const n=e.target.dataset.n; if(n){ compassFix+= +n; store.set('compassFix',compassFix); yawAge=0; } };
+
+/* ---------- go ---------- */
+const lockScreen=()=>navigator.wakeLock?.request('screen').catch(()=>{});
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'&&mode) lockScreen(); });
+$('go').onclick=async()=>{
+  const btn=$('go'); btn.disabled=true; btn.textContent='Waking up…'; $('err').textContent='';
+  try {
+    if (SIM){
+      compassFix=0; camHeading=0; pos={lat:40.7,lng:-74,acc:8};
+      addEventListener('keydown',e=>keys[e.key]=true); addEventListener('keyup',e=>keys[e.key]=false);
+      await runHover();
+    } else {
+      if (!isSecureContext) throw new Error('Phones only allow the camera on an https link. Open the hosted version.');
+      await askMotion(); watchGps();
+      let fell='';
+      if ($('slam').checked){
+        try { await runSlam(); }
+        catch(e){ console.warn('Falling back to hover mode:',e); fell=e.message||'unknown'; try{ window.XR8?.stop(); window.XR8?.clearCameraPipelineModules(); }catch{} camera=null; await runHover(); }
+      } else await runHover();
+      if (fell) setTimeout(()=>say(`Hovering today: ${fell}.`,6000),4600);
+    }
+    lockScreen(); $('start').hidden=true; $('hud').hidden=false; dock();
+    say(stop()?(stop().say||`First up: ${stop().name}`):'Hi! Where are we going?');
+  } catch(e){
+    console.error(e); $('err').textContent = e.name==='NotAllowedError'?'The camera was blocked. Allow it for this site, then try again.':(e.message||'Something went wrong.');
+    btn.disabled=false; btn.textContent='Try again';
+  }
+};
+if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,camHeading,arrived,yawOff,mode,stops}),headingOf,onOri,set:(p,h)=>{pos=p;camHeading=h;},clearSay:()=>sayUntil=0};
+</script>
+</body>
+</html>
