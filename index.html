@@ -84,6 +84,7 @@
   <p>↑ ↓ walk, ← → turn (or WASD). Hold Shift to run. Drag to look around.</p>
   <label><input type="checkbox" id="simBad"> Bad GPS</label>
   <label><input type="checkbox" id="simDark"> Night</label>
+  <p id="simState"></p>
   <button id="simJump">Jump close to the target</button>
   <button id="simFly">Make her fly</button>
   <p id="repOpen"><label>Replay a phone test<input type="file" id="repFile" accept=".txt,.json,text/plain" style="width:100%"></label></p>
@@ -126,7 +127,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '8';                 // set by ship.sh
+const VERSION = '9';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -293,7 +294,7 @@ function makeDragon(){
   const qa=new THREE.Quaternion(), rest=new THREE.Quaternion().setFromAxisAngle(up,yawRest*.55), qb=new THREE.Quaternion();
 
   /* Head */
-  const head=new THREE.Group(); body.add(head); head.scale.setScalar(.95);
+  const head=new THREE.Group(); head.rotation.order='YXZ'; body.add(head); head.scale.setScalar(.95);
   add(head,ball,jade,0,.03,0,.135,.125,.14);
   add(head,ball,jade,0,-.005,.16,.085,.06,.15);
   add(head,ball,jade,0,.02,.275,.075,.05,.055);
@@ -325,21 +326,34 @@ function makeDragon(){
     const m=new THREE.Mesh(new THREE.IcosahedronGeometry(1,0),new THREE.MeshBasicMaterial({color:'#ffb02e',transparent:true}));
     m.visible=false; m.userData={life:0,v:V()}; sparkGroup.add(m); sparks.push(m);
   }
+  const trail=[], late=[], was=P.map(()=>V()), LAG=.8, NECK=.62; let bend=0, stride=1, glance=0;
   let next=0, phase=0, go=1, fun=0, puff=0;
   const hot=new THREE.Color('#ffe27a'), cool=new THREE.Color('#e0401a'), dir=V(), quat=new THREE.Quaternion(), m4=new THREE.Matrix4(), one=V();
 
   const D={ root,body,head,sparkGroup,speed:0,fire:0,spin:0,dance:0,look:0,rise:0,
+    walk:0,stride:1,gaze:0,rel:0,    // set by the state machine: walking pose, moving legs, eyes on you, where you are (radians from straight ahead)
     update(dt,t){
       this.dance=Math.max(0,this.dance-dt);
       const air=smooth(.08,.4,root.position.y);
-      go=lerp(go,Math.max(air,smooth(.12,.5,this.speed)),dt*3.2); fun=lerp(fun,this.dance>0?1:0,dt*2.6);
+      go=lerp(go,Math.max(air,this.walk),dt*3.2); stride=lerp(stride,Math.max(air,this.stride),dt*5); fun=lerp(fun,this.dance>0?1:0,dt*2.6);
       plump=lerp(1.28,1,smooth(0,1,Math.max(go,fun)));
-      phase+=dt*(3+Math.min(this.speed,3)*2.2);
+      phase+=dt*(3+Math.min(this.speed,3)*2.2)*stride;
       for (let i=0;i<N;i++){
         const s=i/(N-1); coil(A,s,t); run(B,s,phase); A.lerp(B,smooth(0,1,go));
         if (fun>.001){ dance(B,s,t*3); A.lerp(B,smooth(0,1,fun)); }
         P[i].copy(A);
       }
+      // Turning: her head goes first and each bit of body follows the path a moment later, instead of spinning like a turntable
+      trail.unshift([t,root.rotation.y]); while (trail.length>2&&t-trail.at(-1)[0]>1.2) trail.pop();
+      for (let i=0,j=0;i<N;i++){
+        const at=t-LAG*smooth(.05,1,i/(N-1)); while (j<trail.length-1&&trail[j][0]>at) j++;
+        const q=trail[j], n2=trail[Math.max(0,j-1)], k=n2[0]>q[0]?clamp((at-q[0])/(n2[0]-q[0]),0,1):0;
+        late[i]=clamp(lerp(q[1],n2[1],k)-root.rotation.y,-2.6,2.6)*(1-fun); P[i].applyAxisAngle(up,late[i]);
+      }
+      // Looking back: the neck bends round over her shoulder, and the head does the rest
+      bend=lerp(bend,this.gaze*clamp(this.rel,-2.85,2.85),dt*4.5);
+      const nb=Math.round(.36*(N-1)); for (let i=0;i<=nb;i++) was[i].copy(P[i]);
+      for (let i=nb-1;i>=0;i--) P[i].copy(P[i+1]).add(one.copy(was[i]).sub(was[i+1]).applyAxisAngle(up,bend*NECK*smooth(1,.1,i/nb)));
       // Walk from tail to head carrying an "up" direction, so the belly stays underneath and faces front on the neck.
       A.set(0,1,0);
       for (let i=N-1;i>=0;i--){
@@ -367,12 +381,12 @@ function makeDragon(){
       for (const L of legs){
         const k=smooth(0,1,Math.max(go,fun)), f=(L.front?.2:.6)*(N-1), i=Math.floor(f), r=girth(f/(N-1));
         L.g.position.lerpVectors(P[i],P[i+1],f-i).addScaledVector(S[i],L.side*r*.85);
-        const flat=Math.hypot(T[i].x,T[i].z), step=Math.sin(phase*1.6+(L.side>0?Math.PI:0)+(L.front?0:1.6))*.6;
+        const flat=Math.hypot(T[i].x,T[i].z), step=Math.sin(phase*1.6+(L.side>0?Math.PI:0)+(L.front?0:1.6))*.6*stride, yr=yawRest+late[i];
         L.g.rotation.set(0,flat>.25?Math.atan2(T[i].x,T[i].z):0,0);
         L.g.rotateX(lerp(step,.95+step*.2,air)*go); L.g.rotateZ(L.side*.25);
         // At rest: a big haunch against her side, and the foot planted flat in front of it
-        const h=L.front?.2:.22; qa.setFromAxisAngle(up,yawRest); L.g.quaternion.slerpQuaternions(qa,qb.copy(L.g.quaternion),k);
-        A.lerpVectors(P[i],P[i+1],f-i); A.y=h; A.x+=L.side*Math.cos(yawRest)*(r+.035); A.z-=L.side*Math.sin(yawRest)*(r+.035); L.g.position.lerp(A,1-k);
+        const h=L.front?.2:.22; qa.setFromAxisAngle(up,yr); L.g.quaternion.slerpQuaternions(qa,qb.copy(L.g.quaternion),k);
+        A.lerpVectors(P[i],P[i+1],f-i); A.y=h; A.x+=L.side*Math.cos(yr)*(r+.035); A.z-=L.side*Math.sin(yr)*(r+.035); L.g.position.lerp(A,1-k);
         L.foot.position.set(L.side*lerp(.035,.022,k),lerp(.03-h,-.135,k),lerp(.13,.03,k)); L.foot.scale.setScalar(lerp(1.6,1,k));
         L.thigh.position.set(0,lerp(0,-.025,k),0); L.thigh.scale.set(lerp(.075,.045,k),lerp(.125,.06,k),lerp(.108,.055,k)); L.thigh.rotation.x=.35*(1-k);
         A.set(L.side*.01,-.05,.0); one.copy(L.foot.position).sub(A); const len=one.length();      // shin runs from knee to foot
@@ -396,10 +410,10 @@ function makeDragon(){
       this.spin=Math.max(0,this.spin-dt*.9);
       body.rotation.y=(1-Math.cos(this.spin*Math.PI))/2*Math.PI*2;
       head.position.copy(P[0]).add(one.set(0,.035,.03));
-      head.rotation.y=lerp(head.rotation.y,this.look,dt*4);
+      glance=lerp(glance,this.look,dt*4); head.rotation.y=bend+glance;
       head.rotation.z=Math.sin(t*.9)*.07*(1-go);
       // At rest it looks up at whoever is holding the phone
-      head.rotation.x=lerp(head.rotation.x,this.fire>0?-.45:(-.38*(1-go)+Math.sin(t*1.3)*.05),dt*5);
+      head.rotation.x=lerp(head.rotation.x,this.fire>0?-.45:(-.38*Math.max(1-go,this.gaze)+Math.sin(t*1.3)*.05),dt*5);
       jaw.rotation.x=lerp(jaw.rotation.x,this.fire>0?.6:.05,dt*10);
       const bl=t%3.7; eyes.scale.y=bl<.14?.1:1;
       whiskers.forEach(({w,s})=>{ w.rotation.set(Math.sin(t*2+s)*.12,s*go*.7,Math.sin(t*1.6+s*.6)*.16); });
@@ -421,7 +435,9 @@ function makeDragon(){
     } };
   // For tests: the body line and feet, in the dragon's own units
   D.shape=()=>({ line:P.map(p=>p.toArray()), feet:legs.map(L=>{ L.g.updateMatrix(); return {front:L.front,side:L.side,at:L.foot.position.clone().applyMatrix4(L.g.matrix).toArray()}; }) });
-  D.update(.016,0);
+  D.reset=()=>{ trail.length=0; bend=glance=0; };
+  D.tailLag=()=>late[N-1]/RAD;
+  D.update(.016,0); D.reset();
   return D;
 }
 const lerp=(a,b,k)=>a+(b-a)*clamp(k,0,1);
@@ -483,7 +499,7 @@ const v=new THREE.Vector3(), want=new THREE.Vector3(), vel=new THREE.Vector3(), 
 let anchor=null;              // the one spot on the pavement she belongs to, fixed in the AR world
 let badFor=0, camV=0, hold=false, trackOK=false, wokeAt=0;
 const camWas=new THREE.Vector3();
-window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; hold=false; trackOK=true; camWas.set(0,1.45,0); };
+window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; gazeStill=0; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
 /* Keeping all of her on screen. Think of her as a ball of radius R: it fits a view of half-angle a from R/sin(a) away.
    A phone held upright is narrow (about 16 degrees each side), so the width decides. */
 const MIDDLE=.5*CFG.size, WIDE=.86*CFG.size, TALL=.55*CFG.size, UI=.8;     // UI: leave room for the bars at top and bottom
@@ -513,13 +529,14 @@ function lookSpot(){
 }
 let leading=false, walkH=0;     // is she leading you right now, and which way are you walking (radians, 0 = away from the start)
 const camVec=new THREE.Vector3();
+let leadH=0, aimWas=0, gazeStill=0;
 function placeAnchor(dt,h,flat){
   const c=camera.position, step=Math.hypot(c.x-camWas.x,c.z-camWas.z)/dt;
   if (step<5) camVec.lerp(ballAt.set((c.x-camWas.x)/dt,0,(c.z-camWas.z)/dt),clamp(dt*2.5,0,1));   // smoothed, so hand shake cancels out
   camWas.copy(c); camV=camVec.length();
   if (!flat){ leading=false; return; }
   if (!anchor){ if (mode!=='slam'||trackOK||clock-wokeAt>5) anchor=lookSpot(); return; }
-  leading=false; if (hold) return;
+  const led=leading; leading=false; if (hold) return;
   // Walking? With a target she leads toward it. Without one she leads the way you're going, unless you're just walking around her.
   const tracked=mode==='slam', aimH=Math.atan2(camDir.x,-camDir.z), near=(a,b,deg)=>Math.abs(wrap((a-b)/RAD))<deg;
   if (tracked?camV>.6:walkSpeed()>.5){
@@ -527,8 +544,15 @@ function placeAnchor(dt,h,flat){
     leading = h!=null || (!arrived && near(walkH,aimH,60) && near(walkH,Math.atan2(anchor.x-c.x,-(anchor.z-c.z)),75));
     if (leading&&h==null) h=walkH;
   }
+  const dirNow=Math.atan2(D.root.position.x-c.x,-(D.root.position.z-c.z));
+  // How long you've been looking in one direction, to tell a glance from actually turning
+  gazeStill = Math.abs(wrap((aimH-aimWas)/RAD))/dt<15 ? gazeStill+dt : 0; aimWas=aimH;
   // Lean up to 15 degrees toward where the phone is aimed: still clearly the right way, but easier to keep in frame
   if (h!=null){ const cy=Math.atan2(camDir.x,-camDir.z); h+=clamp(wrap((cy-h)/RAD),-15,15)*RAD; lead=lerp(lead,Math.max(fitDist(h,leading?.2:.02),closest()+.3),dt*1.5); }
+  if (leading){                                              // swing round to the new direction on an arc, starting from where she is
+    if (!led) leadH=dirNow;
+    leadH+=clamp(wrap((h-leadH)/RAD)*1.8,-60,60)*RAD*dt; h=leadH;
+  }
   const reach=lead+Math.min(camV,2)/1.6;                      // she trails her target by speed/1.6, so aim that much further while walking
   const ahead=()=>new THREE.Vector3(c.x+Math.sin(h)*reach,0,c.z-Math.cos(h)*reach);
   if (leading){ anchor.copy(ahead()); badFor=0; return; }
@@ -536,15 +560,81 @@ function placeAnchor(dt,h,flat){
   const x=anchor.x-c.x, z=anchor.z-c.z, dist=Math.hypot(x,z), dir=Math.atan2(x,-z)/RAD;
   const q=room(anchor.x,anchor.z), min=closest();
   const cutOff = q.inView&&(q.w<0||q.h<0);                 // partly out of frame. If you've looked right away from her, she waits.
-  const lost = cutOff||dist<min*.75||(h!=null ? dist>min+3||Math.abs(wrap(h/RAD-dir))>40 : dist>6);
+  const elsewhere = h==null&&!arrived&&!q.inView&&gazeStill>1.5;     // you've turned and settled: come round to the front
+  const lost = cutOff||elsewhere||dist<min*.75||(h!=null ? dist>min+3||Math.abs(wrap(h/RAD-dir))>40 : dist>6);
   badFor=lost?badFor+dt:0;
-  if (badFor>(cutOff?.5:1.5)){ anchor.copy(h!=null?ahead():lookSpot()); badFor=0; }
+  if (badFor>(elsewhere?.1:cutOff?.5:1.5)){ anchor.copy(h!=null?ahead():lookSpot()); badFor=0; }
 }
-let faceYaw=0, flying=0, flyFor=1, lap=false, nextFly=12;
+let faceYaw=0, turnV=0, flying=0, flyFor=1, lap=false, nextFly=12;
 function takeOff(){
   nextFly=clock+22+Math.random()*14;
   if (flying>0||D.dance>0) return;
   lap=!(D.speed>.35); flyFor=flying=lap?4.6:5;
+}
+
+/* ---------- what she's doing: one state at a time ----------
+   walk    1 = walking pose, 0 = sitting pose
+   stride  1 = legs and body in motion, 0 = holding still
+   gaze    1 = eyes on you, 0 = eyes on the road
+   next()  returns the state to go to, or nothing to stay. n = what's going on around her, t = seconds in this state */
+const LOOK_FOR=1.7, TURN_FOR=1.5;
+const STATES={
+  flyIn:      { walk:1, stride:1, gaze:1, next:(n,t)=> n.grounded&&t>.4 ? 'sit' : null },
+  sit:        { walk:0, stride:0, gaze:1, next:(n,t)=> n.youWalk?'lead' : n.mustMove?'relocate' : n.behind&&t>.8?'turnAround' : null },
+  lead:       { walk:1, stride:1, gaze:0, next:(n,t)=> !n.youWalk&&n.stopped>.25 ? 'lookBack' : null },
+  lookBack:   { walk:1, stride:0, gaze:1, next:(n,t)=> n.youWalk?'lead' : n.mustMove?'relocate' : t>LOOK_FOR?'turnAround' : null },
+  turnAround: { walk:1, stride:1, gaze:1, next:(n,t)=> n.youWalk?'lead' : t>TURN_FOR?'sit' : null },
+  relocate:   { walk:1, stride:1, gaze:0, next:(n,t)=> n.youWalk?'lead' : n.settled&&t>.3 ? (n.facingYou?'sit':'turnAround') : null },
+  glide:      { walk:1, stride:1, gaze:0, next:(n,t)=> n.flying?null : n.youWalk?'lead':'lookBack' },
+  lap:        { walk:1, stride:1, gaze:0, next:(n,t)=> n.flying?null : n.youWalk?'lead':'turnAround' },
+  celebrate:  { walk:1, stride:1, gaze:1, next:(n,t)=> n.dancing?null : n.facingYou?'sit':'turnAround' },
+};
+const ANYTIME=n=> n.dancing?'celebrate' : n.flying?(n.lap?'lap':'glide') : null;      // these can interrupt anything
+let state='flyIn', stateT=0, stopped=0, turnFrom=0, turnBy=0;
+function setState(to){
+  if (to===state) return;
+  state=to; stateT=0;
+  if (to==='turnAround') turnFrom=faceYaw;
+  if (window.__log) window.__log.push([+clock.toFixed(2),to]);
+}
+// Turn like a living thing: ease in, cap the speed, ease out
+function steer(target,max,dt){
+  const err=wrap((target-faceYaw)/RAD); turnV=lerp(turnV,clamp(err*4,-max,max),clamp(dt*7,0,1)); faceYaw+=turnV*RAD*dt;
+}
+let relWas=0;
+function animate(dt,guiding,way){
+  const c=camera.position, p=D.root.position, toCam=Math.atan2(c.x-p.x,c.z-p.z), pace=Math.hypot(vel.x,vel.z);
+  const youWalk=!arrived&&(leading||walkSpeed()>.35); stopped=youWalk?0:stopped+dt;
+  const dist=Math.hypot(anchor.x-p.x,anchor.z-p.z);
+  let rel=wrap((toCam-faceYaw)/RAD); if (Math.abs(rel)>120&&Math.sign(rel)!==Math.sign(relWas)&&relWas) rel-=Math.sign(rel)*360; relWas=rel;   // don't swap shoulders halfway
+  const n={ youWalk, stopped, grounded:p.y<.04, mustMove:dist>.3, settled:dist<.12&&pace<.25, behind:Math.abs(rel)>65, facingYou:Math.abs(rel)<30,
+            flying:flying>0, lap, dancing:D.dance>0 };
+  stateT+=dt;
+  if (state!=='flyIn'||n.dancing) { const now=ANYTIME(n); if (now) setState(now); }
+  const to=STATES[state].next(n,stateT); if (to) setState(to);
+
+  // Which way her body points
+  if (state==='turnAround'){
+    const total=turnFrom+(faceYaw-turnFrom)+rel*RAD-turnFrom, u=smooth(0,TURN_FOR*.85,stateT), aim=turnFrom+total*u;
+    turnV=0; faceYaw=lerp(faceYaw,aim,clamp(dt*14,0,1));
+  }
+  else if (state==='lead'||state==='glide'){
+    // Her real path over the ground is her own motion plus your walking pace when the camera can't move (hover mode)
+    const own=mode==='slam'?0:walkSpeed(), gx=vel.x+Math.sin(walkH)*own, gz=vel.z-Math.cos(walkH)*own;
+    const lean=Math.hypot(gx,gz)>.3?clamp(wrap((Math.atan2(gx,gz)-way)/RAD),-40,40):0;
+    steer(way+lean*RAD,170,dt);
+  }
+  else if (state==='relocate'){ if (dist>.25) steer(Math.atan2(want.x-p.x,want.z-p.z),200,dt); }
+  else if (state==='lap'){ if (pace>.2) steer(Math.atan2(vel.x,vel.z),300,dt); }
+  else if (state==='flyIn'||state==='celebrate') steer(toCam,200,dt);
+  else turnV=0;                                                   // sitting or looking back: only the neck moves
+  D.root.rotation.y=faceYaw;
+
+  const S=STATES[state];
+  D.walk = state==='turnAround'&&stateT>TURN_FOR*.62 ? 0 : S.walk;
+  D.stride=S.stride; D.gaze=S.gaze; D.rel=rel*RAD;
+  D.look = state==='sit'&&guiding&&stateT%6>4.4 ? 1.1 : 0;       // a glance down the route now and then
+  $('simState').textContent=`Now: ${state}`;
 }
 
 function stage(s,c){
@@ -569,13 +659,13 @@ function tick(dt){
   placeAnchor(dt,guiding?(brg-yawOff)*RAD:null,flat);
   if (!anchor){ D.root.visible=false; hud(d,brg,g,camYaw); return; }
   want.copy(anchor); D.root.visible=true;
-  if (!placed){ D.root.position.copy(want).add(v.set(0,2.2,0)); placed=true; }
+  if (!placed){ D.root.position.copy(want).add(v.set(0,2.2,0)); placed=true; faceYaw=Math.atan2(camera.position.x-want.x,camera.position.z-want.z); D.reset(); state='flyIn'; stateT=0; }
   // Circles around you instead of flying through you
   const cx=camera.position.x, cz=camera.position.z, now=Math.atan2(D.root.position.x-cx,D.root.position.z-cz)/RAD,
         turn=wrap(Math.atan2(want.x-cx,want.z-cz)/RAD-now);
   if (Math.abs(turn)>50){ const a=(now+Math.sign(turn)*50)*RAD; const far=Math.max(closest(),Math.hypot(want.x-cx,want.z-cz)); want.x=cx+Math.sin(a)*far; want.z=cz+Math.cos(a)*far; }
   // Every so often she takes off: gliding ahead if you're walking, or a lap around her spot if you're not
-  if (clock>nextFly&&!hold) takeOff();
+  if (clock>nextFly&&!hold&&(state==='sit'&&stateT>8||state==='lead'&&stateT>5)) takeOff();   // never cuts off a turn or a look
   if (flying>0){
     flying-=dt; const u=1-flying/flyFor, h=Math.atan2(want.x-cx,want.z-cz);
     want.y=.6*smooth(0,.2,u)*(1-smooth(.72,.95,u));
@@ -584,17 +674,11 @@ function tick(dt){
   const off=v.copy(want).sub(D.root.position).length();
   if (flying>0||off>.1) moving=true; else if (off<.02) moving=false;
   D.rise=vel.y;
+  if (state==='relocate'){ const e=wrap((Math.atan2(want.x-D.root.position.x,want.z-D.root.position.z)-faceYaw)/RAD); v.multiplyScalar(clamp(Math.cos(e*RAD),.12,1)); }   // turn first, then walk
   if (moving||arrived){ vel.lerp(v.multiplyScalar(1.6).clampLength(0,3.2),clamp(dt*4,0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
   D.root.position.addScaledVector(vel,dt); D.root.position.y=Math.max(0,D.root.position.y); D.speed=Math.max(Math.hypot(vel.x,vel.z),arrived?0:walkSpeed());
 
-  // Walking: faces the way to go. Standing still: curls up, watches you, and glances down the route now and then.
-  const toCam=Math.atan2(camera.position.x-D.root.position.x,camera.position.z-D.root.position.z);
-  // On the move she always faces where she's going, never backwards. Standing still, she faces you.
-  const pace=Math.hypot(vel.x,vel.z), looping=flying>0&&lap&&pace>.25, stroll=!arrived&&walkSpeed()>.35;
-  const going=pace>.3||looping||stroll;
-  const target=pace>.3||looping ? Math.atan2(vel.x,vel.z) : stroll ? Math.PI-(guiding?(brg-yawOff)*RAD:walkH) : toCam;
-  faceYaw+=wrap((target-faceYaw)/RAD)*RAD*clamp(dt*(going?6:3),0,1); D.root.rotation.y=faceYaw;
-  D.look=going?0:guiding&&clock%6<1.6?1.1:0;
+  animate(dt,guiding,Math.PI-(leading?leadH:guiding?(brg-yawOff)*RAD:walkH));
   D.update(dt,clock);
 
   if (rec) recordFrame(dt);
@@ -627,7 +711,7 @@ function hud(d,brg,g,camYaw){
     e.textContent=rel>0?'Dragon →':'← Dragon'; e.style.left=rel>0?'auto':'12px'; e.style.right=rel>0?'12px':'auto';
   }
   if (!$('debug').hidden) $('dbgText').textContent=
-    `mode      ${mode}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
+    `mode      ${mode}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s\ndoing     ${state}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
     `to target ${brg==null?'-':Math.round((brg+360)%360)}°  ${d==null?'':Math.round(d)+' m'}\ncompass   ${compassFix>0?'+':''}${compassFix}°`;
 }
 
@@ -908,6 +992,7 @@ $('go').onclick=async()=>{
   }
 };
 if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,camHeading,arrived,yawOff,mode,stops}),headingOf,onOri,set:(p,h)=>{pos=p;camHeading=h;},
+  state:()=>state, STATES, noFly(){ nextFly=1e9; },
   // For test/anchor.js: a camera with no screen, so placement can be tested on its own
   at(lat,lng){ simPos={lat,lng}; pos=null; }, openReplay, startRec, grade, recFile:()=>lastFile, inFrame(){                       // true if every point of her is really on screen
     D.root.updateMatrixWorld(true); camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert(); const q=new THREE.Vector3(); let ok=true;

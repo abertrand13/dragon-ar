@@ -82,6 +82,8 @@ def main():
         for name, x in r.items():
             if not isinstance(x, dict): continue
             check(name + ': faces ahead when walking, you when still', x['faces_forward'] in ('100%', '-') and x['faces_you'] in ('100%', '-'), f"ahead {x['faces_forward']}, you {x['faces_you']}")
+            if 'turn away' in name:
+                check(name + ': she comes round to the front', x['off_center_at_end'] <= 15, f"{x['off_center_at_end']} deg off"); continue
             if 'walk' in name:
                 check(name, x['moved_m'] > (5 if 'stop' in name else 15) and x['worst_angle'] <= 25 and x['fully_on_screen'] == '100%', x)
             elif 'step up' in name:
@@ -104,12 +106,17 @@ def main():
 
         print('Simulator')
         g = page(); g.click('#go'); g.wait_for_timeout(4500); g.evaluate("document.getElementById('sim').open=false")
+        def settle(ms=15000):
+            g.wait_for_timeout(700)
+            try: g.wait_for_function("__t.state()==='sit'", timeout=ms); g.wait_for_timeout(1500); return True
+            except Exception: return False
+        settle()
         spot = "()=>{const r=__t.D.root,v=r.position.clone();v.y+=.2;v.project(__t.cam());return [(v.x*.5+.5)*innerWidth,(-v.y*.5+.5)*innerHeight]}"
         x, y = g.evaluate(spot); g.mouse.click(x, y + 14)
         check('tapping her makes fire', g.evaluate('__t.D.fire') > 0)
         a = g.evaluate('__t.anchorAt()'); g.mouse.click(x + 95, y + 130); c2 = g.evaluate('__t.anchorAt()')
         check('tapping the ground moves her there', math.dist(a, c2) > .2)
-        g.wait_for_timeout(5000); size = g.evaluate("()=>{const w=__t.D.head.getWorldPosition(__t.D.root.position.clone());return w.y}")
+        settle(); size = g.evaluate("()=>{const w=__t.D.head.getWorldPosition(__t.D.root.position.clone());return w.y}")
         check('sits about as tall as a medium dog', .3 < size < .5, f'head center {size:.2f} m up')
         q = g.evaluate('__t.D.shape()'); ys = [p[1] for p in q['line']]
         humps = [i for i in range(12, len(ys) - 8) if ys[i] > .25 and ys[i] == max(ys[i - 4:i + 5])]
@@ -120,9 +127,29 @@ def main():
             m = [(a[0] + b[0]) / 2, (a[2] + b[2]) / 2]; return math.dist(a, b) > .2 and min(math.dist(m, (p[0], p[2])) for p in q['line']) < .16
         check('each pair of feet has her body between them', all(straddles(*x) for x in pairs))
         face = '()=>-Math.cos(__t.D.root.rotation.y)'     # 1 = same way you're walking, -1 = looking back at you
-        g.keyboard.down('w'); g.wait_for_timeout(3000); f = g.evaluate(face); g.keyboard.up('w')
+        g.evaluate('__t.noFly()')
+        # Watch every frame: state, which way she's going, where you're looking, whether her head faces you, how far her tail trails
+        g.evaluate('''()=>{ window.__w=[]; const V=__t.cam().position.clone().constructor, go=()=>{ const D=__t.D, e=D.head.matrixWorld.elements, p=D.head.getWorldPosition(new V()), c=__t.cam().position,
+            L=Math.hypot(e[8],e[10]), M=Math.hypot(c.x-p.x,c.z-p.z);
+          __w.push([performance.now()/1000,__t.state?__t.state():'?',180-D.root.rotation.y*180/Math.PI,__t.st().camHeading,(e[8]*(c.x-p.x)+e[10]*(c.z-p.z))/L/M,D.tailLag?D.tailLag():0]); requestAnimationFrame(go); }; go(); }''')
+        wrap = lambda d: (d + 540) % 360 - 180
+        g.keyboard.down('w'); g.wait_for_timeout(3500); f = g.evaluate(face)
         check('leads the way even with no target set', f > .8, f'{f:.2f}')
-        g.wait_for_timeout(3000); f = g.evaluate(face); check('turns back to you when you stop', f < -.8, f'{f:.2f}')
+        g.evaluate('__w.length=0'); g.keyboard.down('ArrowRight'); g.wait_for_timeout(1300); g.keyboard.up('ArrowRight'); g.wait_for_timeout(4000)
+        W = g.evaluate('__w'); turned = wrap(W[-1][3] - W[0][3]); heading = [wrap(w[2] - W[0][3]) for w in W]
+        speed = max(abs(wrap(b[2] - a[2])) / (b[0] - a[0]) for a, b in zip(W, W[8:]) if b[0] > a[0])
+        check('you turn while walking: she comes round smoothly', turned > 40 and speed < 150 and max(heading) < turned + 35 and min(heading) > -15, f'you {turned:.0f} deg, she peaked at {max(heading):.0f} deg and {speed:.0f} deg/s')
+        check('and ends up in front, going your way', abs(heading[-1] - turned) < 15, f'{heading[-1] - turned:.0f} deg off')
+        g.evaluate('__w.length=0'); g.keyboard.up('w'); settle(); W = g.evaluate('__w')
+        order = [w[1] for i, w in enumerate(W) if i == 0 or w[1] != W[i - 1][1]]
+        check('stopping goes: lead, look back, turn around, sit', order == ['lead', 'lookBack', 'turnAround', 'sit'], order)
+        span = lambda n: [w for w in W if w[1] == n]
+        L, U = span('lookBack'), span('turnAround')
+        if L and U:
+            check('looks back for a second or two', 1 < L[-1][0] - L[0][0] < 3.5, f'{L[-1][0] - L[0][0]:.1f} s')
+            check('looking back: body stays put, only the head comes round', abs(wrap(L[-1][2] - L[0][2])) < 8 and L[-1][4] > .8, f'body moved {abs(wrap(L[-1][2] - L[0][2])):.0f} deg, eyes on you {L[-1][4]:.2f}')
+            check('turning: eyes stay on you while her body follows', min(u[4] for u in U) > .5 and max(abs(u[5]) for u in U) > 45, f'tail trails by up to {max(abs(u[5]) for u in U):.0f} deg')
+        f = g.evaluate(face.replace('-Math.cos(__t.D.root.rotation.y)', "Math.cos(__t.D.root.rotation.y+__t.st().camHeading*Math.PI/180)")); check('ends up sitting and facing you', f > .8, f'{f:.2f}')
         g.click('text=Hide treasure'); g.wait_for_timeout(300); d0 = g.inner_text('#dist')
         g.keyboard.down('w'); g.wait_for_timeout(3000); g.keyboard.up('w')
         num = lambda s: float(re.search(r'[\d.]+', s)[0])

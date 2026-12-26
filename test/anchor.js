@@ -19,12 +19,13 @@
         const fx=Math.sin(__t.D.root.rotation.y), fz=Math.cos(__t.D.root.rotation.y);          // which way she faces
         if (walk&&z>-far){ if(t>6){ d.w++; if(-fz>.8) d.fwd++; } }
         else if (t>15){ const X=cam.position.x-p.x, Z=cam.position.z-p.z, L=Math.hypot(X,Z); d.q++; if((fx*X+fz*Z)/L>.8) d.you++; }
+        d.end=Math.abs((Math.atan2(p.x-cam.position.x,-(p.z-cam.position.z))/R-y+540)%360-180);
         d.move=Math.max(d.move,Math.hypot(p.x-ax,p.z-az));
         const q=Math.hypot(p.x-cam.position.x,p.z-cam.position.z); d.min=Math.min(d.min,q); d.max=Math.max(d.max,q);
         d.aim=Math.max(d.aim,Math.abs(Math.atan2(p.x-cam.position.x,-(p.z-cam.position.z))/R));
       }
     }
-    out[name]={moved_m:+d.move.toFixed(2),nearest_m:+d.min.toFixed(2),farthest_m:+d.max.toFixed(2),worst_angle:Math.round(d.aim),faces_forward:d.w?Math.round(100*d.fwd/d.w)+'%':'-',faces_you:d.q?Math.round(100*d.you/d.q)+'%':'-',fully_on_screen:d.n?Math.round(100*d.seen/d.n)+'%':'-'};
+    out[name]={moved_m:+d.move.toFixed(2),nearest_m:+d.min.toFixed(2),farthest_m:+d.max.toFixed(2),worst_angle:Math.round(d.aim),faces_forward:d.w?Math.round(100*d.fwd/d.w)+'%':'-',faces_you:d.q?Math.round(100*d.you/d.q)+'%':'-',off_center_at_end:Math.round(d.end),fully_on_screen:d.n?Math.round(100*d.seen/d.n)+'%':'-'};
   };
   run('stand still, no target',25,{});
   run('look around, no target',25,{yaw:t=>40*Math.sin(t*.8)});
@@ -34,6 +35,7 @@
   run('walk to target, noisy compass',20,{target:true,noise:45,walk:1.3});
   run('walk, no target',20,{walk:1.3});
   run('walk then stop, no target',25,{walk:1.3,far:9});
+  run('turn away and stay there, no target',20,{yaw:t=>t<6?0:Math.min(90,(t-6)*60)});
   run('phone held high, no target',20,{pitch:12});
   run('phone held high, walking',20,{pitch:15,target:true,walk:1.3});
   run('phone held low, no target',20,{pitch:45});
