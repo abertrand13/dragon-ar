@@ -126,7 +126,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '7';                 // set by ship.sh
+const VERSION = '8';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -196,7 +196,7 @@ async function askMotion(){
 }
 let lastStep=null;               // how fast you're walking, from GPS
 function walkSpeed(){
-  if (replay||mode==='slam') return goal()&&camV>.6?camV:0;
+  if (replay||mode==='slam') return leading?camV:0;
   if (SIM) return down('arrowup','w')?(down('shift')?3:1.4):0;
   return mode==='hover'&&lastStep&&performance.now()-lastStep.t<4000 ? lastStep.v : 0;
 }
@@ -483,7 +483,7 @@ const v=new THREE.Vector3(), want=new THREE.Vector3(), vel=new THREE.Vector3(), 
 let anchor=null;              // the one spot on the pavement she belongs to, fixed in the AR world
 let badFor=0, camV=0, hold=false, trackOK=false, wokeAt=0;
 const camWas=new THREE.Vector3();
-window.__reset=()=>{ anchor=null; badFor=0; camV=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
+window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; hold=false; trackOK=true; camWas.set(0,1.45,0); };
 /* Keeping all of her on screen. Think of her as a ball of radius R: it fits a view of half-angle a from R/sin(a) away.
    A phone held upright is narrow (about 16 degrees each side), so the width decides. */
 const MIDDLE=.5*CFG.size, WIDE=.86*CFG.size, TALL=.55*CFG.size, UI=.8;     // UI: leave room for the bars at top and bottom
@@ -511,22 +511,32 @@ function lookSpot(){
   const d=Math.max(fitDist(h),Math.min(aimed,2.4));
   return new THREE.Vector3(camera.position.x+Math.sin(h)*d,0,camera.position.z-Math.cos(h)*d);
 }
+let leading=false, walkH=0;     // is she leading you right now, and which way are you walking (radians, 0 = away from the start)
+const camVec=new THREE.Vector3();
 function placeAnchor(dt,h,flat){
-  const c=camera.position, step=Math.hypot(c.x-camWas.x,c.z-camWas.z)/dt; camWas.copy(c);
-  if (step<5) camV=lerp(camV,step,dt*2.5);
-  if (!flat) return;
+  const c=camera.position, step=Math.hypot(c.x-camWas.x,c.z-camWas.z)/dt;
+  if (step<5) camVec.lerp(ballAt.set((c.x-camWas.x)/dt,0,(c.z-camWas.z)/dt),clamp(dt*2.5,0,1));   // smoothed, so hand shake cancels out
+  camWas.copy(c); camV=camVec.length();
+  if (!flat){ leading=false; return; }
   if (!anchor){ if (mode!=='slam'||trackOK||clock-wokeAt>5) anchor=lookSpot(); return; }
-  if (hold) return;
+  leading=false; if (hold) return;
+  // Walking? With a target she leads toward it. Without one she leads the way you're going, unless you're just walking around her.
+  const tracked=mode==='slam', aimH=Math.atan2(camDir.x,-camDir.z), near=(a,b,deg)=>Math.abs(wrap((a-b)/RAD))<deg;
+  if (tracked?camV>.6:walkSpeed()>.5){
+    walkH=tracked?Math.atan2(camVec.x,-camVec.z):aimH;
+    leading = h!=null || (!arrived && near(walkH,aimH,60) && near(walkH,Math.atan2(anchor.x-c.x,-(anchor.z-c.z)),75));
+    if (leading&&h==null) h=walkH;
+  }
   // Lean up to 15 degrees toward where the phone is aimed: still clearly the right way, but easier to keep in frame
-  if (h!=null){ const cy=Math.atan2(camDir.x,-camDir.z); h+=clamp(wrap((cy-h)/RAD),-15,15)*RAD; lead=lerp(lead,Math.max(fitDist(h,camV>.6?.2:.02),closest()+.3),dt*1.5); }
+  if (h!=null){ const cy=Math.atan2(camDir.x,-camDir.z); h+=clamp(wrap((cy-h)/RAD),-15,15)*RAD; lead=lerp(lead,Math.max(fitDist(h,leading?.2:.02),closest()+.3),dt*1.5); }
   const reach=lead+Math.min(camV,2)/1.6;                      // she trails her target by speed/1.6, so aim that much further while walking
   const ahead=()=>new THREE.Vector3(c.x+Math.sin(h)*reach,0,c.z-Math.cos(h)*reach);
-  if (h!=null && camV>.6){ anchor.copy(ahead()); badFor=0; return; }      // leading the way while you walk
+  if (leading){ anchor.copy(ahead()); badFor=0; return; }
   // Standing around: she only moves for a good reason, and only if it lasts
   const x=anchor.x-c.x, z=anchor.z-c.z, dist=Math.hypot(x,z), dir=Math.atan2(x,-z)/RAD;
-  const q=room(anchor.x,anchor.z), near=closest();
+  const q=room(anchor.x,anchor.z), min=closest();
   const cutOff = q.inView&&(q.w<0||q.h<0);                 // partly out of frame. If you've looked right away from her, she waits.
-  const lost = cutOff||dist<near*.75||(h!=null ? dist>near+3||Math.abs(wrap(h/RAD-dir))>40 : dist>6);
+  const lost = cutOff||dist<min*.75||(h!=null ? dist>min+3||Math.abs(wrap(h/RAD-dir))>40 : dist>6);
   badFor=lost?badFor+dt:0;
   if (badFor>(cutOff?.5:1.5)){ anchor.copy(h!=null?ahead():lookSpot()); badFor=0; }
 }
@@ -579,10 +589,11 @@ function tick(dt){
 
   // Walking: faces the way to go. Standing still: curls up, watches you, and glances down the route now and then.
   const toCam=Math.atan2(camera.position.x-D.root.position.x,camera.position.z-D.root.position.z);
-  const going=guiding&&D.speed>.35, way=guiding?Math.PI-(brg-yawOff)*RAD:toCam;
-  const looping=flying>0&&lap&&Math.hypot(vel.x,vel.z)>.25;
-  const target=looping?Math.atan2(vel.x,vel.z):going?way:toCam;
-  faceYaw+=wrap((target-faceYaw)/RAD)*RAD*clamp(dt*(looping?6:3),0,1); D.root.rotation.y=faceYaw;
+  // On the move she always faces where she's going, never backwards. Standing still, she faces you.
+  const pace=Math.hypot(vel.x,vel.z), looping=flying>0&&lap&&pace>.25, stroll=!arrived&&walkSpeed()>.35;
+  const going=pace>.3||looping||stroll;
+  const target=pace>.3||looping ? Math.atan2(vel.x,vel.z) : stroll ? Math.PI-(guiding?(brg-yawOff)*RAD:walkH) : toCam;
+  faceYaw+=wrap((target-faceYaw)/RAD)*RAD*clamp(dt*(going?6:3),0,1); D.root.rotation.y=faceYaw;
   D.look=going?0:guiding&&clock%6<1.6?1.1:0;
   D.update(dt,clock);
 

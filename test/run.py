@@ -81,8 +81,9 @@ def main():
         r = g.evaluate((ROOT / 'test' / 'anchor.js').read_text())
         for name, x in r.items():
             if not isinstance(x, dict): continue
+            check(name + ': faces ahead when walking, you when still', x['faces_forward'] in ('100%', '-') and x['faces_you'] in ('100%', '-'), f"ahead {x['faces_forward']}, you {x['faces_you']}")
             if 'walk' in name:
-                check(name, x['moved_m'] > 15 and x['worst_angle'] <= 25 and x['fully_on_screen'] == '100%', x)
+                check(name, x['moved_m'] > (5 if 'stop' in name else 15) and x['worst_angle'] <= 25 and x['fully_on_screen'] == '100%', x)
             elif 'step up' in name:
                 check(name + ' (she may step back to fit)', x['moved_m'] < 1.5 and x['fully_on_screen'] == '100%', x)
             else:
@@ -118,6 +119,10 @@ def main():
         def straddles(a, b):   # her body line passes between the two feet
             m = [(a[0] + b[0]) / 2, (a[2] + b[2]) / 2]; return math.dist(a, b) > .2 and min(math.dist(m, (p[0], p[2])) for p in q['line']) < .16
         check('each pair of feet has her body between them', all(straddles(*x) for x in pairs))
+        face = '()=>-Math.cos(__t.D.root.rotation.y)'     # 1 = same way you're walking, -1 = looking back at you
+        g.keyboard.down('w'); g.wait_for_timeout(3000); f = g.evaluate(face); g.keyboard.up('w')
+        check('leads the way even with no target set', f > .8, f'{f:.2f}')
+        g.wait_for_timeout(3000); f = g.evaluate(face); check('turns back to you when you stop', f < -.8, f'{f:.2f}')
         g.click('text=Hide treasure'); g.wait_for_timeout(300); d0 = g.inner_text('#dist')
         g.keyboard.down('w'); g.wait_for_timeout(3000); g.keyboard.up('w')
         num = lambda s: float(re.search(r'[\d.]+', s)[0])
