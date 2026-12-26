@@ -110,6 +110,14 @@ def main():
         check('tapping the ground moves her there', math.dist(a, c2) > .2)
         g.wait_for_timeout(5000); size = g.evaluate("()=>{const w=__t.D.head.getWorldPosition(__t.D.root.position.clone());return w.y}")
         check('sits about as tall as a medium dog', .3 < size < .5, f'head center {size:.2f} m up')
+        q = g.evaluate('__t.D.shape()'); ys = [p[1] for p in q['line']]
+        humps = [i for i in range(12, len(ys) - 8) if ys[i] > .25 and ys[i] == max(ys[i - 4:i + 5])]
+        check('rests with two humps, belly down between them', len(humps) == 2 and min(ys[humps[0]:humps[1]]) < .2, f'{len(humps)} humps')
+        check('all four feet are flat on the ground', all(abs(f['at'][1] - .03) < .02 for f in q['feet']), [round(f['at'][1], 3) for f in q['feet']])
+        pairs = [[f['at'] for f in q['feet'] if f['front'] == w] for w in (True, False)]
+        def straddles(a, b):   # her body line passes between the two feet
+            m = [(a[0] + b[0]) / 2, (a[2] + b[2]) / 2]; return math.dist(a, b) > .2 and min(math.dist(m, (p[0], p[2])) for p in q['line']) < .16
+        check('each pair of feet has her body between them', all(straddles(*x) for x in pairs))
         g.click('text=Hide treasure'); g.wait_for_timeout(300); d0 = g.inner_text('#dist')
         g.keyboard.down('w'); g.wait_for_timeout(3000); g.keyboard.up('w')
         num = lambda s: float(re.search(r'[\d.]+', s)[0])

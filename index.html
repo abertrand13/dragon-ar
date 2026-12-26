@@ -126,7 +126,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '6';                 // set by ship.sh
+const VERSION = '7';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -236,7 +236,8 @@ function makeDragon(){
   geo.setIndex([...back,...belly]); geo.addGroup(0,back.length,0); geo.addGroup(back.length,belly.length,1);
   geo.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,.5,0),2.5);   // fixed, since the shape changes every frame
   const skin=new THREE.Mesh(geo,[jade,gold]); skin.frustumCulled=false; body.add(skin);
-  const girth=s=>.062+.045*smooth(.05,.35,s)-.095*smooth(.45,1,s);
+  let plump=1;                                           // chunkier at rest, sleeker on the move
+  const girth=s=>(.062+.045*smooth(.05,.35,s)-.095*smooth(.45,1,s))*(1+(plump-1)*smooth(.06,.2,s));
   // Shadow: the same body squashed flat. The first pass marks the nearest layer so overlapping coils don't darken twice.
   const shadow=new THREE.Group(); body.add(shadow); shadow.scale.set(1.04,.02,1.04);
   [{colorWrite:false},{depthFunc:THREE.EqualDepth,depthWrite:false}].forEach((o,i)=>{
@@ -244,15 +245,15 @@ function makeDragon(){
 
   const P=[],T=[],U=[],S=[]; for (let i=0;i<N;i++){ P.push(V()); T.push(V()); U.push(V(0,1,0)); S.push(V(1,0,0)); }
   const A=V(),B=V(),C=V(),up=V(0,1,0);
-  const bez=(o,k,a,b,c,d)=>{ const q=1-k,w=[q*q*q,3*q*q*k,3*q*k*k,k*k*k]; return o.set(0,0,0).addScaledVector(a,w[0]).addScaledVector(b,w[1]).addScaledVector(c,w[2]).addScaledVector(d,w[3]); };
-  const n0=V(0,.70,.2),n1=V(0,.42,.2),n2=V(.26,.32,-.2),n3=V(0,.29,-.2);
-  function coil(o,s,t){                                  // resting: a stack of loops with the neck rising out
-    if (s<.32){ bez(o,s/.32,n0,n1,n2,n3); o.x+=Math.sin(t*1.3)*.03*(1-s/.32); }
-    else {
-      const u=(s-.32)/.68, a=Math.PI*(1+2.7*u), R=.2+.24*smooth(0,.6,u)+.1*smooth(.85,1,u);
-      o.set(Math.sin(a)*R, .29-.18*smooth(0,.5,u)+(.2+.05*Math.sin(t*2.4))*smooth(.8,1,u), Math.cos(a)*R);
-    }
-    o.y+=Math.sin(t*1.9)*.012*(1-s)+.055*smooth(.56,.68,s)*(1-smooth(.72,.86,s));   // hips lifted onto the legs
+  /* Resting: like a stone garden dragon. Chest on the ground, then the body humps up and over behind her, twice, and the tail kicks up.
+     Points are [distance back from the head, height]. The whole line sits at an angle so the humps show beside her. */
+  const TURN=.84, MID=.5, SQUEEZE=.8, bx=Math.sin(TURN), bz=-Math.cos(TURN), yawRest=Math.atan2(-bx,-bz);
+  const line=new THREE.CatmullRomCurve3([[.03,.74],[.02,.56],[-.05,.36],[.03,.15],[.19,.13],[.31,.33],[.45,.47],[.6,.34],[.69,.14],[.8,.16],[.92,.33],[1.05,.31],[1.14,.12],[1.29,.09],[1.4,.24],[1.45,.42],[1.55,.55]].map(([u,y])=>V(u*SQUEEZE,y,0)),false,'centripetal');
+  line.arcLengthDivisions=400; const pose=line.getSpacedPoints(200);
+  function coil(o,s,t){
+    const q=s*200, i=Math.min(199,Math.floor(q)), k=q-i, u=lerp(pose[i].x,pose[i+1].x,k), y=lerp(pose[i].y,pose[i+1].y,k);
+    const neck=1-smooth(0,.2,s), tip=smooth(.78,1,s), side=Math.sin(t*1.3)*.025*neck+Math.sin(t*2.1-s*4)*.07*tip;   // sway
+    o.set((u-MID)*bx+side*bz, y*(1+.018*Math.sin(t*1.9-s*5)), (u-MID)*bz-side*bx);                                // and breathe
   }
   function run(o,s,t){                                   // travelling: a wave that rolls from head to tail
     const k=smooth(.06,.4,s);
@@ -270,9 +271,9 @@ function makeDragon(){
   const legs=[];
   for (const s of [.2,.6]) for (const side of [-1,1]){
     const g=new THREE.Group(); body.add(g);
-    add(g,ball,jade,0,-.025,0,.045,.06,.055); add(g,ball,deep,side*.02,-.09,.01,.026,.05,.028); add(g,ball,jade,side*.022,-.135,.03,.036,.022,.05);
-    for (const c of [-1,0,1]) add(g,cone,horn,side*.022+c*.022,-.14,.065,.01,.022,.01).rotation.x=1.5;
-    legs.push({g,side,front:s<.3});
+    const thigh=add(g,ball,jade,0,-.025,0,.045,.06,.055), shin=add(g,ball,deep,side*.02,-.09,.01,.026,.05,.028), foot=new THREE.Group(); g.add(foot);
+    add(foot,ball,jade,0,0,0,.036,.022,.05); for (const c of [-1,0,1]) add(foot,cone,horn,c*.022,-.005,.035,.01,.022,.01).rotation.x=1.5;
+    legs.push({g,thigh,shin,foot,side,front:s<.3});
   }
 
   /* Wings: two hinged panels each, so they can fold along her back. Built for one side and mirrored. */
@@ -289,7 +290,7 @@ function makeDragon(){
     return {base,inner,outer,side};
   });
   let open=0, beat=0;
-  const wingAt=Math.round(.25*(N-1)), rest=new THREE.Quaternion(), qb=new THREE.Quaternion();
+  const qa=new THREE.Quaternion(), rest=new THREE.Quaternion().setFromAxisAngle(up,yawRest*.55), qb=new THREE.Quaternion();
 
   /* Head */
   const head=new THREE.Group(); body.add(head); head.scale.setScalar(.95);
@@ -332,6 +333,7 @@ function makeDragon(){
       this.dance=Math.max(0,this.dance-dt);
       const air=smooth(.08,.4,root.position.y);
       go=lerp(go,Math.max(air,smooth(.12,.5,this.speed)),dt*3.2); fun=lerp(fun,this.dance>0?1:0,dt*2.6);
+      plump=lerp(1.28,1,smooth(0,1,Math.max(go,fun)));
       phase+=dt*(3+Math.min(this.speed,3)*2.2);
       for (let i=0;i<N;i++){
         const s=i/(N-1); coil(A,s,t); run(B,s,phase); A.lerp(B,smooth(0,1,go));
@@ -363,12 +365,19 @@ function makeDragon(){
       frame(5,0,m4); scarf.quaternion.setFromRotationMatrix(m4.makeBasis(S[5],T[5],one.copy(U[5]).negate())); scarf.position.copy(P[5]);
       scarfTail.rotation.x=-.15+Math.sin(t*3)*.1+go*.5;
       for (const L of legs){
-        // Hips ride on the side of the coil that runs forward, so there's a leg on each side of her body and both feet point ahead.
-        const k=smooth(0,1,Math.max(go,fun)), f=(L.front?.2:lerp(.7,.6,k))*(N-1), i=Math.floor(f), r=girth(f/(N-1));
-        L.g.position.lerpVectors(P[i],P[i+1],f-i).addScaledVector(S[i],L.side*r*(L.front?.85:lerp(1.05,.85,k)));
+        const k=smooth(0,1,Math.max(go,fun)), f=(L.front?.2:.6)*(N-1), i=Math.floor(f), r=girth(f/(N-1));
+        L.g.position.lerpVectors(P[i],P[i+1],f-i).addScaledVector(S[i],L.side*r*.85);
         const flat=Math.hypot(T[i].x,T[i].z), step=Math.sin(phase*1.6+(L.side>0?Math.PI:0)+(L.front?0:1.6))*.6;
         L.g.rotation.set(0,flat>.25?Math.atan2(T[i].x,T[i].z):0,0);
-        L.g.rotateX(lerp(step,.95+step*.2,air)*go-(L.front?.7*(1-go):0)); L.g.rotateZ(L.side*.25*(L.front?1:k));
+        L.g.rotateX(lerp(step,.95+step*.2,air)*go); L.g.rotateZ(L.side*.25);
+        // At rest: a big haunch against her side, and the foot planted flat in front of it
+        const h=L.front?.2:.22; qa.setFromAxisAngle(up,yawRest); L.g.quaternion.slerpQuaternions(qa,qb.copy(L.g.quaternion),k);
+        A.lerpVectors(P[i],P[i+1],f-i); A.y=h; A.x+=L.side*Math.cos(yawRest)*(r+.035); A.z-=L.side*Math.sin(yawRest)*(r+.035); L.g.position.lerp(A,1-k);
+        L.foot.position.set(L.side*lerp(.035,.022,k),lerp(.03-h,-.135,k),lerp(.13,.03,k)); L.foot.scale.setScalar(lerp(1.6,1,k));
+        L.thigh.position.set(0,lerp(0,-.025,k),0); L.thigh.scale.set(lerp(.075,.045,k),lerp(.125,.06,k),lerp(.108,.055,k)); L.thigh.rotation.x=.35*(1-k);
+        A.set(L.side*.01,-.05,.0); one.copy(L.foot.position).sub(A); const len=one.length();      // shin runs from knee to foot
+        qb.setFromUnitVectors(up,one.normalize()); L.shin.quaternion.identity().slerp(qb,1-k);
+        L.shin.position.set(L.side*.02,-.09,.01).lerp(A.addScaledVector(one,len/2),1-k); L.shin.scale.set(lerp(.05,.026,k),lerp(len*.6,.05,k),lerp(.052,.028,k));
       }
 
       // Wings: spread in the air, folded on the ground, with a stretch every so often
@@ -376,7 +385,7 @@ function makeDragon(){
       open=lerp(open,Math.max(air,fun,stretch),dt*6); beat+=dt*(3+air*(this.rise>-.1?9:3)+fun*7);
       const flap=Math.sin(beat);
       for (const w of wings){
-        const i=wingAt; w.base.position.copy(P[i]).addScaledVector(U[i],girth(.25)*.75).addScaledVector(S[i],w.side*.035);
+        const i=Math.round(lerp(.13,.25,smooth(0,1,Math.max(go,fun)))*(N-1)); w.base.position.copy(P[i]).addScaledVector(U[i],girth(.25)*.75).addScaledVector(S[i],w.side*.035);
         frame(i,0,m4); qb.setFromRotationMatrix(m4); w.base.quaternion.slerpQuaternions(rest,qb,smooth(0,1,go)*(1-fun));
         const lift=lerp(lerp(.62,.95,go),.18+flap*.55,Math.max(air,fun)*open);
         w.base.children[0].rotation.z=w.side*(lift+(1-air)*Math.sin(t*1.9)*.04);
@@ -410,6 +419,8 @@ function makeDragon(){
         s.material.color.lerpColors(cool,hot,u.life); s.material.opacity=Math.min(1,u.life*1.6);
       }
     } };
+  // For tests: the body line and feet, in the dragon's own units
+  D.shape=()=>({ line:P.map(p=>p.toArray()), feet:legs.map(L=>{ L.g.updateMatrix(); return {front:L.front,side:L.side,at:L.foot.position.clone().applyMatrix4(L.g.matrix).toArray()}; }) });
   D.update(.016,0);
   return D;
 }
@@ -517,7 +528,7 @@ function placeAnchor(dt,h,flat){
   const cutOff = q.inView&&(q.w<0||q.h<0);                 // partly out of frame. If you've looked right away from her, she waits.
   const lost = cutOff||dist<near*.75||(h!=null ? dist>near+3||Math.abs(wrap(h/RAD-dir))>40 : dist>6);
   badFor=lost?badFor+dt:0;
-  if (badFor>1.5){ anchor.copy(h!=null?ahead():lookSpot()); badFor=0; }
+  if (badFor>(cutOff?.5:1.5)){ anchor.copy(h!=null?ahead():lookSpot()); badFor=0; }
 }
 let faceYaw=0, flying=0, flyFor=1, lap=false, nextFly=12;
 function takeOff(){
