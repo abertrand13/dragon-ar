@@ -82,9 +82,9 @@
 
 <div id="start">
   <h1>Follow the dragon</h1>
-  <p id="intro">Allow camera, motion and location when asked. Then hold the phone up in portrait.</p>
+  <p id="intro">Allow camera, motion and location when asked. Then hold the phone low and tilted, like reading a map.</p>
   <p>Stop walking before you look at the screen near a street.</p>
-  <label><input type="checkbox" id="slam" checked> Stand the dragon on the ground (turn off if it's dark or jittery)</label>
+  <label><input type="checkbox" id="slam" checked> Lock the dragon to the pavement (turn off if it's dark or jittery)</label>
   <p id="err" role="alert"></p>
   <button class="go" id="go">Wake the dragon</button>
   <small><b id="ver"></b><br>AR tracking by the 8th Wall engine, © Niantic Spatial, Inc., used under the
@@ -105,11 +105,11 @@ const CFG = {
   viaM: 18,             // how close counts as reaching a corner
   testAheadM: 100,      // how far away the test target lands
   compassFix: -12.5,    // magnetic north to true north in NYC, in degrees
-  ahead: 3.4,           // how far in front of you the dragon flies, in meters
+  ahead: 2.6,           // how far in front of you the dragon stays, in meters
 };
 /* =========================================================================== */
 
-const VERSION = '2';                 // set by ship.sh
+const VERSION = '3';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -177,8 +177,13 @@ async function askMotion(){
   addEventListener('deviceorientation',onOri);
   addEventListener('deviceorientationabsolute',onOri);
 }
+let lastStep=null;               // how fast you're walking, from GPS
+function walkSpeed(){
+  if (SIM) return down('arrowup','w')?(down('shift')?3:1.4):0;
+  return mode==='hover'&&lastStep&&performance.now()-lastStep.t<4000 ? lastStep.v : 0;
+}
 function gotFix(n){
-  gpsError='';
+  gpsError=''; if (n.speed!=null&&n.speed>=0) lastStep={v:n.speed<.4?0:n.speed,t:performance.now()};
   const k = pos ? clamp(12/n.acc,0.15,0.8) : 1;      // trust sharp fixes more than vague ones
   pos = pos ? {lat:pos.lat+(n.lat-pos.lat)*k, lng:pos.lng+(n.lng-pos.lng)*k, acc:n.acc} : n;
   checkArrival();
@@ -186,105 +191,177 @@ function gotFix(n){
 function watchGps(){
   if (!navigator.geolocation){ gpsError='This browser has no location access'; return; }
   navigator.geolocation.watchPosition(p=>{
-    gotFix({lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy});
+    gotFix({lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy,speed:p.coords.speed});
   }, e=>{ gpsError = e.code===1 ? 'Location is blocked for this site' : 'Waiting for GPS'; },
   {enableHighAccuracy:true,maximumAge:1000,timeout:20000});
 }
 
 /* ---------- the dragon ---------- */
+const smooth=(a,b,x)=>{ x=clamp((x-a)/(b-a),0,1); return x*x*(3-2*x); };
 function makeDragon(){
-  const mat=(c,o={})=>new THREE.MeshStandardMaterial({color:c,roughness:.75,flatShading:true,...o});
-  const green=mat('#37a869'), dark=mat('#1f7a4b'), cream=mat('#ffe9b8'), ember=mat('#f0702a',{side:THREE.DoubleSide}),
-        horn=mat('#fff3d6'), black=mat('#14201a',{roughness:.2}), white=mat('#ffffff',{roughness:.3}), red=mat('#c8343a');
+  const mat=(c,o={})=>new THREE.MeshStandardMaterial({color:c,roughness:.7,flatShading:true,...o});
+  const jade=mat('#1fa58c'), deep=mat('#127566'), gold=mat('#ffd685'), mane=mat('#f5793b'), tuft=mat('#ffb347'),
+        horn=mat('#f4e3c1'), black=mat('#14201a',{roughness:.2}), white=mat('#ffffff',{roughness:.3}), red=mat('#c8343a');
+  const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
   const root=new THREE.Group(), body=new THREE.Group(); root.add(body);
   const add=(p,geo,m,x=0,y=0,z=0,sx=1,sy=sx,sz=sx)=>{ const o=new THREE.Mesh(geo,m); o.position.set(x,y,z); o.scale.set(sx,sy,sz); p.add(o); return o; };
-  const ball=new THREE.IcosahedronGeometry(1,2), cone=new THREE.ConeGeometry(1,2,6);
+  const ball=new THREE.IcosahedronGeometry(1,2), cone=new THREE.ConeGeometry(1,2,5); cone.translate(0,1,0);   // cones grow from their base
 
-  add(body,ball,green,0,0,0,.25,.26,.33);
-  add(body,ball,cream,0,-.05,.06,.2,.225,.29);
-  const spikes=(p,pts)=>pts.forEach(([y,z,s,r])=>{ add(p,cone,ember,0,y,z,s*.5,s,s).rotation.x=r; });
-  spikes(body,[[.27,.06,.06,-.2],[.25,-.1,.06,-.5],[.19,-.23,.05,-.9]]);
+  /* Body: one bendy tube, re-posed every frame along a center line that runs from the head (s=0) to the tail (s=1). */
+  const N=72, M=10, verts=new Float32Array((N*M+1)*3), geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.BufferAttribute(verts,3).setUsage(THREE.DynamicDrawUsage));
+  const back=[], belly=[];
+  for (let i=0;i<N;i++) for (let j=0;j<M;j++){
+    const a=i*M+j,b=i*M+(j+1)%M,c=i<N-1?a+M:N*M,d=i<N-1?b+M:N*M;
+    (j>=3&&j<=6?belly:back).push(a,b,c,...(i<N-1?[b,d,c]:[]));
+  }
+  geo.setIndex([...back,...belly]); geo.addGroup(0,back.length,0); geo.addGroup(back.length,belly.length,1);
+  geo.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,.5,0),2.5);   // fixed, since the shape changes every frame
+  const skin=new THREE.Mesh(geo,[jade,gold]); skin.frustumCulled=false; body.add(skin);
+  const girth=s=>.062+.045*smooth(.05,.35,s)-.095*smooth(.45,1,s);
+  // Shadow: the same body squashed flat. The first pass marks the nearest layer so overlapping coils don't darken twice.
+  const shadow=new THREE.Group(); body.add(shadow); shadow.scale.set(1.04,.02,1.04);
+  [{colorWrite:false},{depthFunc:THREE.EqualDepth,depthWrite:false}].forEach((o,i)=>{
+    const m=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:.3,...o})); m.frustumCulled=false; m.renderOrder=i-2; shadow.add(m); });
 
-  add(body,ball,green,0,.17,.24,.15,.17,.14);
-  const scarf=add(body,new THREE.TorusGeometry(.135,.045,8,18),red,0,.23,.27); scarf.rotation.x=1.25;
-  const scarfTail=add(body,new THREE.BoxGeometry(.07,.2,.03),red,.1,.12,.37); scarfTail.rotation.set(-.2,0,.25);
-
-  const head=new THREE.Group(); head.position.set(0,.4,.33); body.add(head);
-  add(head,ball,green,0,.05,0,.2,.185,.19);
-  add(head,ball,green,0,-.005,.17,.13,.09,.13);
-  const jaw=new THREE.Group(); jaw.position.set(0,-.05,.06); head.add(jaw);
-  add(jaw,ball,cream,0,-.015,.1,.11,.045,.12);
-  for (const s of [-1,1]){
-    add(head,ball,white,s*.115,.1,.115,.066,.076,.05);
-    add(head,ball,black,s*.123,.1,.15,.04,.052,.03);
-    add(head,ball,white,s*.112,.125,.175,.013);
-    add(head,ball,dark,s*.045,.05,.275,.018);
-    const h=add(head,cone,horn,s*.1,.25,-.08,.035,.085,.035); h.rotation.set(-.55,0,-s*.25);
-    const ear=add(head,cone,ember,s*.215,.08,-.05,.025,.075,.06); ear.rotation.set(-.3,0,-s*1.25);
-    for (const z of [.13,-.15]){
-      add(body,ball,green,s*.17,-.17,z,.08,.12,.09);
-      add(body,ball,dark,s*.18,-.28,z+.03,.07,.045,.1);
+  const P=[],T=[],U=[],S=[]; for (let i=0;i<N;i++){ P.push(V()); T.push(V()); U.push(V(0,1,0)); S.push(V(1,0,0)); }
+  const A=V(),B=V(),C=V(),up=V(0,1,0);
+  const bez=(o,k,a,b,c,d)=>{ const q=1-k,w=[q*q*q,3*q*q*k,3*q*k*k,k*k*k]; return o.set(0,0,0).addScaledVector(a,w[0]).addScaledVector(b,w[1]).addScaledVector(c,w[2]).addScaledVector(d,w[3]); };
+  const n0=V(0,.70,.2),n1=V(0,.42,.2),n2=V(.26,.32,-.2),n3=V(0,.29,-.2);
+  function coil(o,s,t){                                  // resting: a stack of loops with the neck rising out
+    if (s<.32){ bez(o,s/.32,n0,n1,n2,n3); o.x+=Math.sin(t*1.3)*.03*(1-s/.32); }
+    else {
+      const u=(s-.32)/.68, a=Math.PI*(1+2.7*u), R=.2+.24*smooth(0,.6,u)+.1*smooth(.85,1,u);
+      o.set(Math.sin(a)*R, .29-.18*smooth(0,.5,u)+(.2+.05*Math.sin(t*2.4))*smooth(.8,1,u), Math.cos(a)*R);
     }
+    o.y+=Math.sin(t*1.9)*.012*(1-s);
   }
-  spikes(head,[[.25,.02,.05,-.1]]);
-
-  const tail=[]; let parent=body, r=.15;
-  for (let i=0;i<7;i++){
-    const j=new THREE.Group(); j.position.set(0,i?0:-.03,i?-.125:-.25); parent.add(j);
-    add(j,ball,green,0,0,-.05,r,r,.11); if(i<6) spikes(j,[[r+.015,-.05,.035,-.5]]);
-    r*=.79; tail.push(j); parent=j;
+  function run(o,s,t){                                   // travelling: a wave that rolls from head to tail
+    const k=smooth(.06,.4,s);
+    o.set(Math.sin(s*11-t)*.2*k, .15+.055*Math.sin(s*11-t+1.2)*k+.36*(1-smooth(0,.24,s)), 1.0-2.1*s);
   }
-  const tip=add(parent,cone,ember,0,0,-.17,.09,.09,.02); tip.rotation.x=-Math.PI/2;
+  function dance(o,s,t){                                 // celebrating: a corkscrew up into the air
+    const a=s*12.5-t*1.4, R=.05+.27*smooth(0,.3,s);
+    o.set(Math.sin(a)*R, .14+1.15*(1-s), Math.cos(a)*R);
+  }
 
-  const wing=s=>{
-    const pivot=new THREE.Group(); pivot.position.set(s*.16,.16,-.02); body.add(pivot);
-    const sh=new THREE.Shape(); sh.moveTo(0,0); sh.lineTo(.3,.3); sh.lineTo(.72,.2);
-    sh.quadraticCurveTo(.56,.06,.56,-.1); sh.quadraticCurveTo(.4,-.04,.32,-.2); sh.quadraticCurveTo(.2,-.08,0,-.14); sh.closePath();
-    const m=add(pivot,new THREE.ShapeGeometry(sh,6),ember); m.scale.x=s; m.rotation.x=-1.1;
-    const bone=(x1,y1,x2,y2)=>{ const L=Math.hypot(x2-x1,y2-y1); const b=add(m,new THREE.CylinderGeometry(.012,.018,L,5),dark,(x1+x2)/2,(y1+y2)/2,0); b.rotation.z=Math.atan2(y2-y1,x2-x1)-Math.PI/2; };
-    bone(0,0,.3,.3); bone(.3,.3,.72,.2); bone(.3,.3,.56,-.1); bone(.3,.3,.32,-.2);
-    return pivot;
-  };
-  const wings=[wing(-1),wing(1)];
+  const fins=new THREE.InstancedMesh(cone,mane,30); fins.frustumCulled=false; body.add(fins);
+  const tail=new THREE.Group(); body.add(tail);
+  [[0,.26,.04],[.55,.19,.03],[-.55,.19,.03],[1.05,.12,.024],[-1.05,.12,.024]].forEach(([r,h,w],i)=>{ add(tail,cone,i?tuft:mane,0,0,0,w,h/2,w*.6).rotation.z=r; });
 
-  const shadow=new THREE.Mesh(new THREE.CircleGeometry(.4,24),new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:.28,depthWrite:false}));
-  shadow.rotation.x=-Math.PI/2;
+  const legs=[];
+  for (const s of [.2,.6]) for (const side of [-1,1]){
+    const g=new THREE.Group(); body.add(g);
+    add(g,ball,jade,0,-.025,0,.045,.06,.055); add(g,ball,deep,side*.02,-.09,.01,.026,.05,.028); add(g,ball,jade,side*.022,-.135,.03,.036,.022,.05);
+    for (const c of [-1,0,1]) add(g,cone,horn,side*.022+c*.022,-.14,.065,.01,.022,.01).rotation.x=1.5;
+    legs.push({g,i:Math.round(s*(N-1)),side,front:s<.3});
+  }
 
-  const sparks=[]; const sparkGroup=new THREE.Group();
+  /* Head */
+  const head=new THREE.Group(); body.add(head); head.scale.setScalar(.95);
+  add(head,ball,jade,0,.03,0,.135,.125,.14);
+  add(head,ball,jade,0,-.005,.16,.085,.06,.15);
+  add(head,ball,jade,0,.02,.275,.075,.05,.055);
+  const jaw=new THREE.Group(); jaw.position.set(0,-.045,.04); head.add(jaw);
+  add(jaw,ball,gold,0,-.015,.12,.07,.028,.15);
+  add(jaw,cone,tuft,0,-.03,.2,.022,.055,.02).rotation.x=2.7;
+  const eyes=new THREE.Group(); eyes.position.set(0,.085,.075); head.add(eyes);
+  const whiskers=[];
+  for (const s of [-1,1]){
+    add(eyes,ball,white,s*.075,0,0,.05,.058,.042); add(eyes,ball,black,s*.079,0,.026,.03,.04,.024); add(eyes,ball,white,s*.07,.019,.047,.01);
+    const brow=add(head,cone,tuft,s*.035,.15,.115,.02,.06,.025); brow.rotation.set(-.35,0,-s*1.1);
+    add(head,ball,deep,s*.03,.06,.3,.016);
+    add(head,ball,mane,s*.045,.045,.285,.03,.022,.03);
+    // antlers
+    const h=new THREE.Group(); h.position.set(s*.06,.12,-.045); h.rotation.set(-.75,0,-s*.38); head.add(h);
+    add(h,cone,horn,0,0,0,.02,.13,.02); add(h,cone,horn,0,.1,0,.013,.05,.013).rotation.set(.9,0,-s*.5); add(h,cone,horn,0,.16,0,.011,.035,.011).rotation.set(-.2,0,s*.9);
+    const ear=add(head,cone,jade,s*.115,.055,-.05,.022,.065,.04); ear.rotation.set(-.5,0,-s*1.35);
+    for (let k=0;k<5;k++){ const m=add(head,cone,k%2?tuft:mane,s*(.05+.017*k),.09-.045*k,-.08,.035,.095-.007*k,.03); m.rotation.set(-1.5-.12*k,0,-s*(.25+.16*k)); }
+    const curve=new THREE.CatmullRomCurve3([V(0,0,0),V(s*.1,.02,.03),V(s*.19,-.05,-.02),V(s*.27,-.02,-.12),V(s*.33,.06,-.17)]);
+    const w=new THREE.Group(); w.position.set(s*.06,0,.27); w.add(new THREE.Mesh(new THREE.TubeGeometry(curve,18,.007,5),tuft)); head.add(w); whiskers.push({w,s});
+  }
+  add(head,cone,mane,0,.13,-.05,.04,.09,.04).rotation.x=-1.15;
+  const scarf=new THREE.Group(); body.add(scarf);
+  add(scarf,new THREE.TorusGeometry(.078,.03,8,16),red).rotation.x=Math.PI/2;
+  const scarfTail=add(scarf,new THREE.BoxGeometry(.05,.17,.02),red,.045,-.075,.09); scarfTail.rotation.z=.2;
+
+  const sparks=[], sparkGroup=new THREE.Group();
   for (let i=0;i<60;i++){
     const m=new THREE.Mesh(new THREE.IcosahedronGeometry(1,0),new THREE.MeshBasicMaterial({color:'#ffb02e',transparent:true}));
-    m.visible=false; m.userData={life:0,v:new THREE.Vector3()}; sparkGroup.add(m); sparks.push(m);
+    m.visible=false; m.userData={life:0,v:V()}; sparkGroup.add(m); sparks.push(m);
   }
-  let next=0;
-  const hot=new THREE.Color('#ffe27a'), cool=new THREE.Color('#e0401a'), dir=new THREE.Vector3(), quat=new THREE.Quaternion();
-  const D={ root,body,head,shadow,sparkGroup,speed:0,fire:0,spin:0,party:0,look:0,
+  let next=0, phase=0, go=1, fun=0, puff=0;
+  const hot=new THREE.Color('#ffe27a'), cool=new THREE.Color('#e0401a'), dir=V(), quat=new THREE.Quaternion(), m4=new THREE.Matrix4(), one=V();
+
+  const D={ root,body,head,sparkGroup,speed:0,fire:0,spin:0,dance:0,look:0,
     update(dt,t){
-      const flap=t*(6+Math.min(6,this.speed*4)+this.party*3), f=Math.sin(flap);
-      wings[0].rotation.z=-f*.65-.15; wings[1].rotation.z=f*.65+.15;
-      body.position.y=-f*.035+Math.sin(t*1.7)*.05;
-      body.rotation.x=lerp(body.rotation.x,clamp(this.speed*.12,0,.45),dt*4);
+      this.dance=Math.max(0,this.dance-dt);
+      const up2=smooth(.15,.7,root.position.y);
+      go=lerp(go,Math.max(up2,smooth(.12,.5,this.speed)),dt*3.2); fun=lerp(fun,this.dance>0?1:0,dt*2.6);
+      phase+=dt*(3+Math.min(this.speed,3)*2.2);
+      for (let i=0;i<N;i++){
+        const s=i/(N-1); coil(A,s,t); run(B,s,phase); A.lerp(B,smooth(0,1,go));
+        if (fun>.001){ dance(B,s,t*3); A.lerp(B,smooth(0,1,fun)); }
+        P[i].copy(A);
+      }
+      // Walk from tail to head carrying an "up" direction, so the belly stays underneath and faces front on the neck.
+      A.set(0,1,0);
+      for (let i=N-1;i>=0;i--){
+        T[i].copy(P[Math.max(0,i-1)]).sub(P[Math.min(N-1,i+1)]).normalize();
+        A.addScaledVector(up,.12); A.addScaledVector(T[i],-A.dot(T[i])).normalize();
+        U[i].copy(A); S[i].crossVectors(U[i],T[i]);
+        const r=girth(i/(N-1));
+        for (let j=0;j<M;j++){
+          const a=(j+.5)/M*Math.PI*2, c=Math.cos(a)*r, d=Math.sin(a)*r, k=(i*M+j)*3;
+          verts[k]=P[i].x+U[i].x*c+S[i].x*d; verts[k+1]=P[i].y+U[i].y*c+S[i].y*d; verts[k+2]=P[i].z+U[i].z*c+S[i].z*d;
+        }
+      }
+      const e=N-1; verts.set([P[e].x,P[e].y,P[e].z],N*M*3); geo.attributes.position.needsUpdate=true;
+      shadow.position.y=.004-root.position.y;
+
+      const frame=(i,lean,o)=>{ B.copy(U[i]).addScaledVector(T[i],-lean).normalize(); C.crossVectors(B,T[i]).normalize(); one.crossVectors(C,B); return o.makeBasis(C,B,one); };
+      for (let k=0;k<30;k++){
+        const i=4+Math.round(k*(N-8)/30), s=i/(N-1), h=.05*(1-.5*s);
+        frame(i,.9,m4); m4.scale(one.set(.014,h,.026)); A.copy(P[i]).addScaledVector(U[i],girth(s)*.88); m4.setPosition(A); fins.setMatrixAt(k,m4);
+      }
+      fins.instanceMatrix.needsUpdate=true;
+      frame(e,40,m4); tail.quaternion.setFromRotationMatrix(m4); tail.position.copy(P[e]);
+      frame(5,0,m4); scarf.quaternion.setFromRotationMatrix(m4.makeBasis(S[5],T[5],one.copy(U[5]).negate())); scarf.position.copy(P[5]);
+      scarfTail.rotation.x=-.15+Math.sin(t*3)*.1+go*.5;
+      for (const L of legs){
+        const i=L.i, r=girth(i/(N-1)); L.g.position.copy(P[i]).addScaledVector(S[i],L.side*r*.85);
+        const flat=Math.hypot(T[i].x,T[i].z); L.g.rotation.set(0,flat>.25?Math.atan2(T[i].x,T[i].z):0,0);
+        L.g.rotateX(Math.sin(phase*1.6+(L.side>0?Math.PI:0)+(L.front?0:1.6))*.6*go-(L.front?.7*(1-go):0)); L.g.rotateZ(L.side*.25);
+        if (!L.front) L.g.scale.setScalar(Math.max(.01,go,fun));   // hind legs tuck into the coil
+      }
+
       this.spin=Math.max(0,this.spin-dt*.9);
-      body.rotation.y=(1-Math.cos(this.spin*Math.PI))/2*Math.PI*4;
+      body.rotation.y=(1-Math.cos(this.spin*Math.PI))/2*Math.PI*2;
+      head.position.copy(P[0]).add(one.set(0,.035,.03));
       head.rotation.y=lerp(head.rotation.y,this.look,dt*4);
-      head.rotation.x=lerp(head.rotation.x,this.fire>0?-.25:Math.sin(t*1.1)*.06,dt*5);
-      jaw.rotation.x=lerp(jaw.rotation.x,this.fire>0?.6:.04,dt*10);
-      scarfTail.rotation.x=-.2+f*.15;
-      tail.forEach((j,i)=>{ j.rotation.y=Math.sin(t*2.2-i*.6)*.17*(1+this.party); j.rotation.x=i?.1:.12; });
+      head.rotation.z=Math.sin(t*.9)*.07*(1-go);
+      // At rest it looks up at whoever is holding the phone
+      head.rotation.x=lerp(head.rotation.x,this.fire>0?-.45:(-.38*(1-go)+Math.sin(t*1.3)*.05),dt*5);
+      jaw.rotation.x=lerp(jaw.rotation.x,this.fire>0?.6:.05,dt*10);
+      const bl=t%3.7; eyes.scale.y=bl<.14?.1:1;
+      whiskers.forEach(({w,s})=>{ w.rotation.set(Math.sin(t*2+s)*.12,s*go*.7,Math.sin(t*1.6+s*.6)*.16); });
+
       if (this.fire>0){
-        this.fire-=dt; head.getWorldQuaternion(quat);
-        for (let k=0;k<2;k++){
+        this.fire-=dt; head.updateWorldMatrix(true,false); head.getWorldQuaternion(quat); puff+=dt*80;
+        while (puff>1){ puff--;
           const s=sparks[next++%sparks.length]; s.visible=true; s.userData.life=1;
-          s.position.set(0,-.03,.32); head.localToWorld(s.position); sparkGroup.worldToLocal(s.position);
-          dir.set((Math.random()-.5)*.35,.12+(Math.random()-.5)*.3,1).applyQuaternion(quat);
-          s.userData.v.copy(dir).multiplyScalar(1.5+Math.random()*.6);
+          s.position.set(0,-.03,.33); head.localToWorld(s.position);
+          dir.set((Math.random()-.5)*.35,.1+(Math.random()-.5)*.3,1).applyQuaternion(quat);
+          s.userData.v.copy(dir).multiplyScalar(1.1+Math.random()*.5);
         }
       }
       for (const s of sparks) if (s.visible){
         const u=s.userData; u.life-=dt*1.7; if (u.life<=0){ s.visible=false; continue; }
-        s.position.addScaledVector(u.v,dt); s.scale.setScalar(.03+(1-u.life)*.09);
+        s.position.addScaledVector(u.v,dt); s.scale.setScalar(.018+(1-u.life)*.06);
         s.material.color.lerpColors(cool,hot,u.life); s.material.opacity=Math.min(1,u.life*1.6);
       }
     } };
+  D.update(.016,0);
   return D;
 }
 const lerp=(a,b,k)=>a+(b-a)*clamp(k,0,1);
@@ -304,11 +381,11 @@ function checkArrival(){
 }
 function arrive(){
   if (arrived||!stop()) return;
-  arrived=true; D.spin=1; D.fire=2.2; D.party=1;
+  arrived=true; D.dance=5; D.fire=3;
   say(stop().arrive||'We made it!',8000); navigator.vibrate?.([80,60,160]); dock();
 }
 function nextStop(){
-  D.party=0; arrived=false; via=near=0; idx++;
+  arrived=false; via=near=0; idx++;
   if (idx>=stops.length && !STOPS.length){ stops=[]; idx=0; say('Where to next?'); }
   else if (!stop()) say('That was the whole tour!',10000);
   else say(stop().say||`Next up: ${stop().name}`);
@@ -349,7 +426,7 @@ function stage(s,c){
   scene=s; camera=c;
   s.add(new THREE.HemisphereLight('#ffffff','#8a7f70',2.2));
   const sun=new THREE.DirectionalLight('#fff1da',2); sun.position.set(2,5,3); s.add(sun);
-  s.add(D.root,D.shadow,D.sparkGroup); D.shadow.visible=mode==='slam';
+  s.add(D.root,D.sparkGroup);
 }
 function tick(dt){
   dt=Math.min(dt,.05); clock+=dt;
@@ -369,30 +446,28 @@ function tick(dt){
   // Where the dragon wants to be
   if (!arrived||!placed){
     const h=(guiding?brg-yawOff:faceHold)*RAD;
-    want.set(camera.position.x+Math.sin(h)*CFG.ahead, camera.position.y-.25, camera.position.z-Math.cos(h)*CFG.ahead);
+    want.set(camera.position.x+Math.sin(h)*CFG.ahead, 0, camera.position.z-Math.cos(h)*CFG.ahead);
     spot.copy(want);
   } else {
-    want.copy(spot); want.y=mode==='slam'?.36:camera.position.y-.75;
+    want.copy(spot);
   }
-  if (!placed && flat){ D.root.position.copy(want).add(v.set(0,2.5,0)); placed=true; }
+  if (!placed && flat){ D.root.position.copy(want).add(v.set(0,2.2,0)); placed=true; }
   // Circles around you instead of flying through you
   const cx=camera.position.x, cz=camera.position.z, now=Math.atan2(D.root.position.x-cx,D.root.position.z-cz)/RAD,
         turn=wrap(Math.atan2(want.x-cx,want.z-cz)/RAD-now);
   if (Math.abs(turn)>50){ const a=(now+Math.sign(turn)*50)*RAD; want.x=cx+Math.sin(a)*CFG.ahead; want.z=cz+Math.cos(a)*CFG.ahead; }
   // On the ground it holds its spot until you catch up, so small GPS jitters don't drag it around.
   const off=v.copy(want).sub(D.root.position).length();
-  if (off>(mode==='slam'?1.1:.25)) moving=true; else if (off<.08) moving=false;
+  if (off>(mode==='slam'?.8:.25)) moving=true; else if (off<.08) moving=false;
   if (moving||arrived){ vel.lerp(v.multiplyScalar(1.6).clampLength(0,3.2),clamp(dt*4,0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
-  D.root.position.addScaledVector(vel,dt); D.speed=Math.hypot(vel.x,vel.z);
+  D.root.position.addScaledVector(vel,dt); D.root.position.y=Math.max(0,D.root.position.y); D.speed=Math.max(Math.hypot(vel.x,vel.z),arrived?0:walkSpeed());
 
-  // Faces the way to go, and turns to look at you between flights
+  // Walking: faces the way to go. Standing still: curls up, watches you, and glances down the route now and then.
   const toCam=Math.atan2(camera.position.x-D.root.position.x,camera.position.z-D.root.position.z);
-  const glance=!guiding||(clock%7)<3;
-  const target=glance?toCam:Math.PI-(brg-yawOff)*RAD;
+  const going=guiding&&D.speed>.35, way=guiding?Math.PI-(brg-yawOff)*RAD:toCam;
+  const target=going?way:toCam;
   faceYaw+=wrap((target-faceYaw)/RAD)*RAD*clamp(dt*3,0,1); D.root.rotation.y=faceYaw;
-  D.look=glance?0:Math.sin(clock)*.3;
-  D.shadow.position.set(D.root.position.x,.01,D.root.position.z);
-  D.shadow.scale.setScalar(clamp(1.4-D.root.position.y*.35,.5,1.3));
+  D.look=going?0:guiding&&clock%6<1.6?1.1:0;
   D.update(dt,clock);
 
   hud(d,brg,g,camYaw);
@@ -406,9 +481,9 @@ function hud(d,brg,g,camYaw){
   $('needle').style.opacity = brg!=null&&yawOff!=null&&!arrived?1:.25;
 
   // Speech bubble above the head, or a nudge if the dragon is out of frame
-  D.head.getWorldPosition(v); v.y+=.4;
+  D.head.getWorldPosition(v); v.y+=.3;
   const behind=v.clone().sub(camera.position).dot(camDir)<0; v.project(camera);
-  const seen=!behind&&Math.abs(v.x)<1.05, b=$('bubble'), e=$('edge');
+  const seen=!behind&&Math.abs(v.x)<1.05&&Math.abs(v.y)<1.05, b=$('bubble'), e=$('edge');
   if (performance.now()>sayUntil) b.hidden=true;
   if (!b.hidden){
     const w=b.offsetWidth,h=b.offsetHeight;
@@ -416,7 +491,8 @@ function hud(d,brg,g,camYaw){
     b.style.transform=`translate(${clamp(x-w/2,12,innerWidth-w-12)}px,${clamp(y-h,96,innerHeight-h-110)}px)`;
   }
   e.hidden=seen;
-  if (!seen){
+  if (!seen&&!behind&&Math.abs(v.x)<1.05){ e.textContent=v.y<0?'Look down ↓':'Look up ↑'; e.style.left='50%'; e.style.right='auto'; e.style.transform='translateX(-50%)'; }
+  else if (!seen){ e.style.transform='';
     const rel=wrap(Math.atan2(D.root.position.x-camera.position.x,-(D.root.position.z-camera.position.z))/RAD-camYaw);
     e.textContent=rel>0?'Dragon →':'← Dragon'; e.style.left=rel>0?'auto':'12px'; e.style.right=rel>0?'12px':'auto';
   }
@@ -492,7 +568,7 @@ async function runHover(){
 }
 
 /* ---------- computer simulator ---------- */
-const keys={}; let simPos=null, simPitch=-.03, simFix=0, simErr={h:0,m:0}, city=null;
+const keys={}; let simPos=null, simPitch=-.36, simFix=0, simErr={h:0,m:0}, city=null;
 const down=(...k)=>k.some(x=>keys[x])?1:0;
 function startSim(){
   document.body.classList.add('sim'); $('sim').hidden=false;
