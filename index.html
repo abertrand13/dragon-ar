@@ -19,7 +19,11 @@
   #video,#stage { position:fixed; inset:0; width:100%; height:100%; }
   #video { object-fit:cover; }
   #stage { touch-action:none; }
-  body.sim { background:linear-gradient(#8fb4cf 0 50%,#6d7470 50%); }
+  #sim { position:fixed; z-index:4; left:14px; top:100px; width:250px; background:rgba(22,36,29,.88); border-radius:14px; padding:12px 14px; font-size:14px; }
+  #sim summary { font-weight:700; cursor:pointer; } #sim p { margin:8px 0; } #sim label { display:flex; gap:8px; margin:6px 0; }
+  #sim button { font-size:14px; padding:9px 12px; margin-top:6px; }
+  body.sim #debug { left:auto; right:14px; }
+  body.sim #stage { cursor:grab; }
   button { font:inherit; font-weight:700; border:0; border-radius:14px; padding:13px 18px; background:var(--paper); color:var(--ink); }
   button:active { transform:scale(.97); }
   button.go { background:var(--ember); color:#2a0f00; }
@@ -68,9 +72,17 @@
   <div id="dock"></div>
 </div>
 
+<details id="sim" open hidden>
+  <summary>Simulator</summary>
+  <p>↑ ↓ walk, ← → turn (or WASD). Hold Shift to run. Drag to look around.</p>
+  <label><input type="checkbox" id="simBad"> Bad GPS</label>
+  <label><input type="checkbox" id="simDark"> Night</label>
+  <button id="simJump">Jump close to the target</button>
+</details>
+
 <div id="start">
   <h1>Follow the dragon</h1>
-  <p>Allow camera, motion and location when asked. Then hold the phone up in portrait.</p>
+  <p id="intro">Allow camera, motion and location when asked. Then hold the phone up in portrait.</p>
   <p>Stop walking before you look at the screen near a street.</p>
   <label><input type="checkbox" id="slam" checked> Stand the dragon on the ground (turn off if it's dark or jittery)</label>
   <p id="err" role="alert"></p>
@@ -97,7 +109,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '1';                 // set by ship.sh
+const VERSION = '2';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -107,7 +119,8 @@ fetch(`version.txt?t=${Date.now()}`,{cache:'no-store'}).then(r=>r.ok?r.text():''
   u.searchParams.set('v',live); location.replace(u);
 }).catch(()=>{});
 const Q = new URLSearchParams(location.search);
-const SIM = Q.has('sim');           // ?sim : try it on a laptop with the arrow keys
+// Computers get a pretend street instead of the camera. Force it with ?sim, or force phone mode with ?real.
+const SIM = Q.has('sim') || (!Q.has('real') && matchMedia('(pointer: fine) and (hover: hover)').matches);
 const RAD = Math.PI/180;
 const wrap = d => ((d + 540) % 360 + 360) % 360 - 180;   // to -180..180
 const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
@@ -164,15 +177,16 @@ async function askMotion(){
   addEventListener('deviceorientation',onOri);
   addEventListener('deviceorientationabsolute',onOri);
 }
+function gotFix(n){
+  gpsError='';
+  const k = pos ? clamp(12/n.acc,0.15,0.8) : 1;      // trust sharp fixes more than vague ones
+  pos = pos ? {lat:pos.lat+(n.lat-pos.lat)*k, lng:pos.lng+(n.lng-pos.lng)*k, acc:n.acc} : n;
+  checkArrival();
+}
 function watchGps(){
   if (!navigator.geolocation){ gpsError='This browser has no location access'; return; }
   navigator.geolocation.watchPosition(p=>{
-    gpsError='';
-    const n={lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy};
-    // Trust sharp fixes more than vague ones.
-    const k = pos ? clamp(12/n.acc,0.15,0.8) : 1;
-    pos = pos ? {lat:pos.lat+(n.lat-pos.lat)*k, lng:pos.lng+(n.lng-pos.lng)*k, acc:n.acc} : n;
-    checkArrival();
+    gotFix({lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy});
   }, e=>{ gpsError = e.code===1 ? 'Location is blocked for this site' : 'Waiting for GPS'; },
   {enableHighAccuracy:true,maximumAge:1000,timeout:20000});
 }
@@ -452,8 +466,7 @@ async function runSlam(){
 /* ---------- mode 2: plain camera and motion sensors, dragon hovers ---------- */
 async function runHover(){
   mode='hover';
-  if (SIM) document.body.classList.add('sim');
-  else {
+  if (!SIM) {
     const vid=$('video');
     vid.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
     vid.hidden=false; await vid.play();
@@ -469,19 +482,81 @@ async function runHover(){
   let last=performance.now();
   r.setAnimationLoop(()=>{
     const n=performance.now(), dt=(n-last)/1000; last=n;
-    if (SIM){ simStep(dt); cam.rotation.set(-.03,-camHeading*RAD,0,'YXZ'); }
+    if (SIM){ simStep(dt); cam.rotation.set(simPitch,-camHeading*RAD,0,'YXZ'); }
     else if (ori){ eu.set(ori.b*RAD,ori.a*RAD,-ori.g*RAD,'YXZ'); q.setFromEuler(eu).multiply(back); cam.quaternion.slerp(q,.5); }
-    tick(dt); r.render(s,cam);
+    tick(dt);
+    // The street is drawn first and never hides the dragon, same as a real camera feed.
+    if (SIM){ r.autoClear=false; r.clear(); r.render(city.scene,cam); r.clearDepth(); }
+    r.render(s,cam);
   });
 }
 
-/* ---------- laptop simulator (?sim) ---------- */
-const keys={}; let simFix=0;
+/* ---------- computer simulator ---------- */
+const keys={}; let simPos=null, simPitch=-.03, simFix=0, simErr={h:0,m:0}, city=null;
+const down=(...k)=>k.some(x=>keys[x])?1:0;
+function startSim(){
+  document.body.classList.add('sim'); $('sim').hidden=false;
+  compassFix=0; camHeading=0;
+  simPos=STOPS.length?project(STOPS[0],180,150):{lat:40.7,lng:-74};
+  city=makeCity(simPos); gotFix({...simPos,acc:8});
+  const typing=e=>e.target.tagName==='INPUT'&&e.target.type!=='checkbox';
+  addEventListener('keydown',e=>{ if(typing(e)) return; keys[e.key.toLowerCase()]=true; if(e.key.startsWith('Arrow')) e.preventDefault(); });
+  addEventListener('keyup',e=>{ keys[e.key.toLowerCase()]=false; });
+  addEventListener('blur',()=>{ for(const k in keys) keys[k]=false; });
+  addEventListener('pointermove',e=>{ if(e.buttons&1 && e.target.id==='stage'){ camHeading=wrap(camHeading-e.movementX*.15); simPitch=clamp(simPitch+e.movementY*.0025,-1,.8); } });
+  $('simDark').onchange=e=>city.night(e.target.checked);
+  $('simJump').onclick=()=>{ const g=goal(); if(!g) return say('Pick a spot first.'); simPos=project(g,bearing(g,simPos),CFG.arriveM+15); pos=null; gotFix({...simPos,acc:8}); };
+}
 function simStep(dt){
-  camHeading=wrap(camHeading+((keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0))*70*dt);
-  const go=(keys.ArrowUp?1:0)-(keys.ArrowDown?1:0);
-  if (go) pos={...project(pos,camHeading,go*12*dt),acc:8};
-  simFix+=dt; if (simFix>.5){ simFix=0; checkArrival(); }
+  dt=Math.min(dt,.1);
+  camHeading=wrap(camHeading+(down('arrowright','d')-down('arrowleft','a'))*70*dt);
+  const go=down('arrowup','w')-down('arrowdown','s');
+  if (go) simPos=project(simPos,camHeading,go*(down('shift')?16:5)*dt);
+  simFix+=dt;
+  if (simFix>1){                                // one GPS reading a second, like a phone
+    simFix=0; const bad=$('simBad').checked;
+    simErr=bad?{h:simErr.h+(Math.random()-.5)*50,m:clamp(simErr.m+(Math.random()-.4)*12,5,35)}:{h:0,m:0};
+    gotFix({...project(simPos,simErr.h,simErr.m),acc:bad?35:8});
+  }
+  city.move(simPos,goal());
+}
+// One city block, repeated forever.
+function makeCity(home){
+  const sc=new THREE.Scene(), BLOCK=90, ROAD=16, N=4, tile=new THREE.Group(), sky=new THREE.HemisphereLight('#ffffff','#777777',2.6);
+  sc.add(tile,sky);
+  const flat=(w,h,c,x,y,z)=>{ const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshLambertMaterial({color:c})); m.rotation.x=-Math.PI/2; m.position.set(x,y,z); return m; };
+  const span=BLOCK*(2*N+1); tile.add(flat(span,span,'#5d6366',0,0,0));
+  const many=(geo,color,list)=>{
+    const m=new THREE.InstancedMesh(geo,new THREE.MeshLambertMaterial({color}),list.length*(2*N+1)**2), M=new THREE.Matrix4(), Z=new THREE.Quaternion(); let n=0;
+    for (let i=-N;i<=N;i++) for (let j=-N;j<=N;j++) for (const [x,y,z,w,h,d] of list)
+      m.setMatrixAt(n++,M.compose(new THREE.Vector3(x+i*BLOCK,y,z+j*BLOCK),Z,new THREE.Vector3(w,h,d)));
+    m.frustumCulled=false; tile.add(m);
+  };
+  const box=new THREE.BoxGeometry(1,1,1), mid=BLOCK/2, side=BLOCK-ROAD, inner=side-8;
+  many(box,'#b9b4a8',[[mid,.08,mid,side,.16,side]]);
+  many(box,'#e9e2cf',[...Array(8)].map((_,i)=>[0,.02,ROAD/2+6+i*9,.25,.02,4]));
+  const colors=['#a85c48','#c49a6c','#8d8f94','#7a5548'], w=inner/4, sets=colors.map(()=>[]), lit=[];
+  const hs=[13,18,11,16,15,10,20,12,17,14,12,19,11,16,14,18];
+  for (let i=0;i<4;i++) for (let j=0;j<4;j++){
+    const h=hs[i*4+j], x=mid-inner/2+w*(i+.5), z=mid-inner/2+w*(j+.5); sets[(i*3+j)%4].push([x,h/2,z,w-.3,h,w-.3]);
+    for (let f=0;f<Math.floor(h/3.5);f++) for (const o of [-5,0,5]){
+      const y=2.3+f*3.4, e=w/2-.15;
+      if (i===0||i===3) lit.push([x+(i?e:-e),y,z+o,.1,1.8,1.5]);
+      if (j===0||j===3) lit.push([x+o,y,z+(j?e:-e),1.5,1.8,.1]);
+    }
+  }
+  sets.forEach((l,i)=>many(box,colors[i],l));
+  const glass=new THREE.MeshBasicMaterial({color:'#dfeaf0'}); many(box,'#fff',lit); tile.children.at(-1).material=glass;
+  const flag=new THREE.Mesh(new THREE.CylinderGeometry(.6,.6,60,12),new THREE.MeshBasicMaterial({color:'#ffd23e',transparent:true,opacity:.6,depthTest:false})); sc.add(flag);
+  const mod=x=>((x%BLOCK)+BLOCK*1.5)%BLOCK-BLOCK/2;
+  const C={ scene:sc,
+    night(on){ const c=on?'#0d1522':'#9cc3dc'; sc.background=new THREE.Color(c); sc.fog=new THREE.Fog(c,60,280); sky.intensity=on?.35:2.6; glass.color.set(on?'#ffd68a':'#dfeaf0'); },
+    move(p,g){
+      const e=(a,b)=>[(b.lng-a.lng)*RAD*Math.cos(home.lat*RAD)*6371000,(b.lat-a.lat)*RAD*6371000], [x,n]=e(home,p);
+      tile.position.set(-mod(x),0,mod(n));
+      flag.visible=!!g&&!arrived; if(g){ const [gx,gn]=e(p,g); flag.position.set(gx,30,-gn); }
+    } };
+  C.night(false); return C;
 }
 
 /* ---------- tap the dragon ---------- */
@@ -494,17 +569,17 @@ function listenTaps(c){ c.addEventListener('pointerdown',e=>{
 listenTaps($('stage'));
 
 $('dbgBtn').onclick=()=>{ $('debug').hidden=!$('debug').hidden; };
-$('debug').onclick=e=>{ const n=e.target.dataset.n; if(n){ compassFix+= +n; store.set('compassFix',compassFix); yawAge=0; } };
+$('debug').onclick=e=>{ const n=e.target.dataset.n; if(n){ compassFix+= +n; if(!SIM) store.set('compassFix',compassFix); yawAge=0; } };
 
 /* ---------- go ---------- */
+if (SIM){ $('intro').textContent="You're on a computer, so this runs on a pretend street. No camera or sensors needed."; $('slam').parentElement.hidden=true; }
 const lockScreen=()=>navigator.wakeLock?.request('screen').catch(()=>{});
 document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'&&mode) lockScreen(); });
 $('go').onclick=async()=>{
   const btn=$('go'); btn.disabled=true; btn.textContent='Waking up…'; $('err').textContent='';
   try {
     if (SIM){
-      compassFix=0; camHeading=0; pos={lat:40.7,lng:-74,acc:8};
-      addEventListener('keydown',e=>keys[e.key]=true); addEventListener('keyup',e=>keys[e.key]=false);
+      startSim();
       await runHover();
     } else {
       if (!isSecureContext) throw new Error('Phones only allow the camera on an https link. Open the hosted version.');
