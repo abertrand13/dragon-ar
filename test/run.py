@@ -96,6 +96,17 @@ def main():
         near = r['closest she comes (m)']
         check('closest distance is sensible for her size', 1.1 < near < 2, f'{near} m')
 
+        print('Moods')
+        m = g.evaluate((ROOT / 'test' / 'moods.js').read_text()); log = m['idle']['log']; when = {k: t for t, k in reversed(log)}
+        check('bored: sit, chase her tail, sit, yawn, sleep', [k for _, k in log][-5:] == ['sit', 'tailChase', 'sit', 'yawn', 'sleep'], [k for _, k in log])
+        if 'tailChase' in when and 'yawn' in when:
+            again = [t for t, k in log if k == 'sit'][1]
+            check('chases after about 10 s, yawns about 5 s later', 9 < when['tailChase'] - when['sit'] < 11 and 4 < when['yawn'] - again < 6, f"{when['tailChase'] - when['sit']:.1f} s, then {when['yawn'] - again:.1f} s")
+        check('sleeps with her eyes shut', m['idle']['eyes'] == 0)
+        w = m['right way']; check('glances back about every 5 s while walking, without turning round', 5 <= w['checkIns'] <= 8 and w['forward'] > 95 and w['waves'] == 0, f"{w['checkIns']} in 37 s, facing ahead {w['forward']}%")
+        w = m['wrong way']; check('wrong way: stands up and waves in front of you, more than once', w['waves'] >= 2 and w['tall'] > .5 and w['eyesOnYou'] > 90 and w['onScreen'] > 90, f"{w['waves']} waves, {w['tall']} m tall, eyes on you {w['eyesOnYou']}%, on screen {w['onScreen']}%")
+        check('sideways is not the wrong way', m['sideways']['waves'] == 0)
+
         print('Recorder')
         R = g.evaluate("""()=>{ const c=__t.rig(); let z=0; const go=n=>{for(let i=0;i<n;i++){__t.sense(0,0);__t.tick(1/30);}};
           c.position.set(0,1.45,0); c.rotation.set(-.5,0,0); go(90); __t.startRec();
@@ -148,7 +159,7 @@ def main():
         check('and ends up in front, going your way', abs(heading[-1] - turned) < 15, f'{heading[-1] - turned:.0f} deg off')
         g.evaluate('__w.length=0'); g.keyboard.up('w'); settle(); W = g.evaluate('__w')
         order = [w[1] for i, w in enumerate(W) if i == 0 or w[1] != W[i - 1][1]]
-        check('stopping goes: lead, look back, turn around, sit', order == ['lead', 'lookBack', 'turnAround', 'sit'], order)
+        check('stopping goes: lead, look back, turn around, sit', order[-4:] in (['lead', 'lookBack', 'turnAround', 'sit'], ['checkIn', 'lookBack', 'turnAround', 'sit']), order)
         span = lambda n: [w for w in W if w[1] == n]
         L, U = span('lookBack'), span('turnAround')
         if L and U:
@@ -173,7 +184,12 @@ def main():
         check('starts by heading to the corner', 'Corner' in g.inner_text('#sub'), g.inner_text('#sub'))
         put(100); check('after the corner, heads to the stop', g.inner_text('#sub') == 'One', g.inner_text('#sub'))
         put(200); check('arrives at stop one', g.evaluate('__t.st().arrived'))
-        g.click('text=Next stop'); g.wait_for_timeout(300); check('moves on to stop two', g.inner_text('#sub') == 'Two')
+        try: g.wait_for_function("__t.state()==='sleep'", timeout=40000)
+        except Exception: pass
+        a = g.evaluate('__t.anchorAt()'); g.keyboard.down('ArrowRight'); g.wait_for_timeout(900); g.keyboard.up('ArrowRight'); g.wait_for_timeout(2500)
+        check('waits asleep by the door while you wander', g.evaluate('__t.state()') == 'sleep' and math.dist(a, g.evaluate('__t.anchorAt()')) < .01, g.evaluate('__t.state()'))
+        g.click('text=Next stop'); g.wait_for_timeout(1500); check('wakes up for the next stop', g.evaluate('__t.state()') != 'sleep', g.evaluate('__t.state()'))
+        check('moves on to stop two', g.inner_text('#sub') == 'Two')
         put(400); g.click('text=Finish'); g.wait_for_timeout(300); check('finishes the tour', 'whole tour' in g.inner_text('#bubble'))
 
         print('Replay')
