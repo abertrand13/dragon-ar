@@ -26,11 +26,13 @@ def fetch_libs():
 def lib(route):
     pkg, path = re.search(r'/npm/((?:@[\w-]+/)?[\w-]+@[\d.]+)/(.+?)(?:\?|$)', route.request.url).groups()
     f = CACHE / pkg.replace('/', '__') / 'package' / path
-    kind = 'text/javascript' if f.suffix == '.js' else 'application/octet-stream'
+    kind = {'.js': 'text/javascript', '.css': 'text/css'}.get(f.suffix, 'application/octet-stream')
     route.fulfill(path=f, headers={'access-control-allow-origin': '*', 'content-type': kind})
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
+
+PNG = __import__('base64').b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')
 
 # The test browser's camera isn't a "rear" one and it has no motion sensors, so fill in both
 PHONE = """const m=navigator.mediaDevices,o=m.getUserMedia.bind(m); m.getUserMedia=c=>o(c).catch(()=>o({video:true}));
@@ -59,10 +61,19 @@ def main():
             '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'])
         errors = []
         SENSORS = ['accelerometer', 'gyroscope', 'magnetometer']
-        def page(q='sim', perms=('geolocation', 'camera', *SENSORS), html=None, init=None, **k):
+        def page(q='sim', perms=('geolocation', 'camera', *SENSORS), html=None, init=None, roads=True, **k):
             c = b.new_context(**{'viewport': {'width': 390, 'height': 780}, 'permissions': list(perms),
                 'geolocation': {'latitude': 40.7, 'longitude': -74, 'accuracy': 8}, **k})
             g = c.new_page(); g.set_default_timeout(30000); g.route('**/cdn.jsdelivr.net/**', lib)
+            g.asked = []
+            def directions(r):          # pretend street: 120 m north, then 120 m east, from wherever you ask
+                a = [float(x) for x in re.search(r'/foot/([-\d.]+),([-\d.]+);', r.request.url).groups()]; g.asked.append(a)
+                if not roads: return r.abort()
+                k = 1 / 111195; e = k / math.cos(math.radians(a[1]))
+                r.fulfill(json={'code': 'Ok', 'routes': [{'geometry': {'coordinates': [a, [a[0], a[1] + 60 * k], [a[0], a[1] + 120 * k], [a[0] + 60 * e, a[1] + 120 * k], [a[0] + 120 * e, a[1] + 120 * k]]}}]}, headers={'access-control-allow-origin': '*'})
+            g.route('**/routing.openstreetmap.de/**', directions)
+            g.route('**/tile.openstreetmap.org/**', lambda r: r.fulfill(body=PNG, content_type='image/png'))
+            g.route('**/nominatim.openstreetmap.org/**', lambda r: r.fulfill(json=[{'lat': '40.7546', 'lon': '-73.9819', 'name': 'Test Donuts', 'display_name': 'x'}], headers={'access-control-allow-origin': '*'}))
             if html: g.route(re.compile(r'/index\.html'), lambda r: r.fulfill(body=html, content_type='text/html'))
             if init: g.add_init_script(init)
             g.on('pageerror', lambda e: errors.append(str(e)[:300]))
@@ -189,8 +200,28 @@ def main():
         a = g.evaluate('__t.anchorAt()'); g.keyboard.down('ArrowRight'); g.wait_for_timeout(900); g.keyboard.up('ArrowRight'); g.wait_for_timeout(2500)
         check('waits asleep by the door while you wander', g.evaluate('__t.state()') == 'sleep' and math.dist(a, g.evaluate('__t.anchorAt()')) < .01, g.evaluate('__t.state()'))
         g.click('text=Next stop'); g.wait_for_timeout(1500); check('wakes up for the next stop', g.evaluate('__t.state()') != 'sleep', g.evaluate('__t.state()'))
-        check('moves on to stop two', g.inner_text('#sub') == 'Two')
+        check('moves on to stop two', g.inner_text('#sub').endswith('Two'), g.inner_text('#sub'))
         put(400); g.click('text=Finish'); g.wait_for_timeout(300); check('finishes the tour', 'whole tour' in g.inner_text('#bubble'))
+
+        print('Map and walking routes')
+        g = page(); g.click('#go'); settle_on = lambda: g.wait_for_function("__t.state()==='sit'"); settle_on()
+        g.click('text=Choose on a map'); g.wait_for_selector('.leaflet-tile-loaded', state='attached'); g.mouse.click(260, 300)
+        g.wait_for_function("document.getElementById('mapInfo').textContent.includes('min')"); info = g.inner_text('#mapInfo')
+        check('tapping the map finds a walking route', 'about' in info and 'ft' in info, info)
+        g.fill('#mapQ', 'donuts'); g.press('#mapQ', 'Enter'); g.wait_for_function("document.getElementById('mapInfo').textContent.includes('Donuts ·')&&document.getElementById('mapInfo').textContent.includes('min')")
+        check('searching finds a place by name', True, g.inner_text('#mapInfo')); g.click('#mapGo'); g.wait_for_timeout(600)
+        check('she takes the route from the map', g.evaluate("!!__t.st().stops[0].route") and g.is_hidden('#mapBox') and 'Right in' in g.inner_text('#sub'), g.inner_text('#sub'))
+        K = 1 / 111195; o = g.evaluate("__t.st().stops[0].route.pts[0]"); E = K / math.cos(math.radians(o['lat']))
+        go = lambda n, e: (g.evaluate('p=>__t.at(p[0],p[1])', [o['lat'] + n * K, o['lng'] + e * E]), g.wait_for_timeout(1500), g.evaluate('__t.guide().brg'))[2]
+        a, off = go(40, 0), go(60, 12)
+        check('follows the street, even with GPS 12 m off', abs(a) < 8 and abs(off) < 12, f'heads {a:.0f} and {off:.0f} deg (street runs at 0)')
+        go(90, 0); go(112, 0); said = g.inner_text('#bubble'); c = go(120, 30)
+        check('announces the turn, then follows the next street', 'right' in said and abs(c - 90) < 8, f'"{said}" then {c:.0f} deg')
+        n = len(g.asked); go(0, 60); [g.wait_for_timeout(1000) for _ in range(20) if len(g.asked) == n]
+        check('finds a new route if you leave this one', len(g.asked) > n)
+        g = page(roads=False); g.click('#go'); settle_on(); g.click('text=Choose on a map'); g.wait_for_selector('.leaflet-tile-loaded', state='attached'); g.mouse.click(260, 300)
+        g.wait_for_function("document.getElementById('mapInfo').textContent.includes('straight')"); g.click('#mapGo'); g.wait_for_timeout(500)
+        check('no directions available: points straight there', g.evaluate('__t.guide().brg') is not None)
 
         print('Replay')
         f = CACHE / 'made-up.txt'; f.write_text(json.dumps(make_recording()))
