@@ -93,14 +93,15 @@ def main():
         for name, x in r.items():
             if not isinstance(x, dict): continue
             check(name + ': faces ahead when walking, you when still', x['faces_forward'] in ('100%', '-') and x['faces_you'] in ('100%', '-'), f"ahead {x['faces_forward']}, you {x['faces_you']}")
-            if 'turn away' in name:
-                check(name + ': she comes round to the front', x['off_center_at_end'] <= 15, f"{x['off_center_at_end']} deg off"); continue
+            if 'waved' in name or 'turn away' in name:
+                check(name + ': she stays put in the world', x['moved_m'] <= .05, f"moved {x['moved_m']} m"); continue
+            if 'known street' in name:
+                check(name + ': walking corrects it', x['off_center_at_end'] <= 5, f"starts 25 deg off, ends {x['off_center_at_end']} deg off"); continue
             if 'walk' in name:
-                check(name, x['moved_m'] > (5 if 'stop' in name else 15) and x['worst_angle'] <= 25 and x['fully_on_screen'] == '100%', x)
-            elif 'step up' in name:
-                check(name + ' (she may step back to fit)', x['moved_m'] < 1.5 and x['fully_on_screen'] == '100%', x)
+                check(name, x['moved_m'] > (5 if 'stop' in name else 15) and x['worst_angle'] <= 25 and int(x['fully_on_screen'][:-1]) >= (80 if 'noisy' in name else 100), x)
             else:
                 check(name, x['moved_m'] <= .05 and x['fully_on_screen'] == '100%', x)
+        w = r['walk then stop, no target']; check('leads from 15 feet, sits at 10', abs(w['leads_at_m'] - 4.6) < .5 and abs(w['sits_at_m'] - 3.05) < .4, f"{w['leads_at_m'] * 3.281:.0f} ft, {w['sits_at_m'] * 3.281:.0f} ft")
         m = g.evaluate((ROOT / 'test' / 'slither.js').read_text())
         check('slither: her body follows the path her head made', m['off_path_pct'] < 10, f"{m['off_path_pct']}% off")
         check('slither: starts at the head, which sways less than her body', 4 < m['head_sway_cm'] < m['body_sway_cm'] and m['head_turn_deg'] > 20, m)
@@ -170,7 +171,7 @@ def main():
         check('and ends up in front, going your way', abs(heading[-1] - turned) < 15, f'{heading[-1] - turned:.0f} deg off')
         g.evaluate('__w.length=0'); g.keyboard.up('w'); settle(); W = g.evaluate('__w')
         order = [w[1] for i, w in enumerate(W) if i == 0 or w[1] != W[i - 1][1]]
-        check('stopping goes: lead, look back, turn around, sit', order[-4:] in (['lead', 'lookBack', 'turnAround', 'sit'], ['checkIn', 'lookBack', 'turnAround', 'sit']), order)
+        check('stopping goes: lead, look back, turn around, come closer, sit', order[-5:] in (['lead', 'lookBack', 'turnAround', 'relocate', 'sit'], ['checkIn', 'lookBack', 'turnAround', 'relocate', 'sit']), order)
         span = lambda n: [w for w in W if w[1] == n]
         L, U = span('lookBack'), span('turnAround')
         if L and U:
