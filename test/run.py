@@ -128,6 +128,16 @@ def main():
             if name.startswith('you '): check(name + ': she stays ahead', x['closest'] > 4.1 and x['farthest'] < 5.3, f"{x['closest']} to {x['farthest']} m")
             if 'drifts' in name: check(name + ": she doesn't shrink or grow", x['size_change_pct'] <= 15, f"{x['size_change_pct']}% change")
 
+        js = lambda f: g.evaluate((ROOT / 'test' / f).read_text())
+        print('Real-world tracking')
+        m = js('jumps.js'); check("tracking corrections don't teleport her", m['worst_leap_cm'] < 80 and m['corrections'] > 5, m)
+        for name, x in js('walking.js').items():
+            check('knows you are walking: ' + name, x['leading_pct'] >= 95 and x['closest'] > 4 and (x['end'] == 'sit') == ('stop' in name), x)
+        for name, x in js('framing.js').items():
+            check('stays in the picture while leading: ' + name, x['in_frame'] >= (80 if 'glances' in name else 95) and x['relative_speed'] < 1.2 and x['off_path_deg'] <= 17, x)
+        for name, x in js('wiggle.js').items():
+            check('calm and centered: ' + name, int(x['in_frame'][:-1]) >= 90 and abs(x['off_center_deg']) < 6 and x['body_turn_deg_per_s'] < 30 and x['her_feet_m_per_s'] > .5, x)
+
         print('Recorder')
         R = g.evaluate("""()=>{ const c=__t.rig(); let z=0; const go=n=>{for(let i=0;i<n;i++){__t.sense(0,0);__t.tick(1/30);}};
           c.position.set(0,1.45,0); c.rotation.set(-.5,0,0); go(90); __t.startRec();
@@ -232,12 +242,13 @@ def main():
         for works in (True, False):
             g = page(); g.click('#go'); settle_on(); g.click('text=Choose on a map'); g.wait_for_selector('.leaflet-tile-loaded', state='attached'); g.mouse.click(260, 300)
             g.wait_for_function("document.getElementById('mapInfo').textContent.includes('min')"); g.click('#mapGo'); g.wait_for_timeout(1200)
-            o = g.evaluate("__t.st().stops[0].route.pts[0]"); g.east = o['lat'] - 130 * K if works else 0
+            o = g.evaluate("__t.st().stops[0].route.pts[0]"); g.east = 0
             want = 'Your way works' if works else 'need to turn around'; heard = False
             for n in range(0, -400, -8):          # keep walking south until she makes up her mind
+                if works: g.east = o['lat'] + (n - 40) * K      # the useful street is always a bit further on
                 g.evaluate('p=>__t.at(p[0],p[1])', [o['lat'] + n * K, o['lng']]); g.wait_for_timeout(1100)
                 if want in g.inner_text('#bubble'): heard = True; break
-            b_ = g.evaluate('__t.guide().brg')
+            g.wait_for_function('__t.guide().brg!=null'); b_ = g.evaluate('__t.guide().brg')
             check('you take another street that works: she goes with it' if works else "you take a way that doesn't work: she says turn around", heard and (abs(b_) > 60 if works else abs(b_) < 30), f"\"{g.inner_text('#bubble')}\" and points to {b_:.0f} deg (you walked to 180)")
         g = page(roads=False); g.click('#go'); settle_on(); g.click('text=Choose on a map'); g.wait_for_selector('.leaflet-tile-loaded', state='attached'); g.mouse.click(260, 300)
         g.wait_for_function("document.getElementById('mapInfo').textContent.includes('straight')"); g.click('#mapGo'); g.wait_for_timeout(500)

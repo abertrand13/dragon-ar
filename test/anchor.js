@@ -35,7 +35,7 @@
   run('look around, target, noisy compass',25,{target:true,noise:45,yaw:t=>40*Math.sin(t*.8)});
   run('walk to target, noisy compass',20,{target:true,noise:45,walk:1.3});
   run('walk, no target',20,{walk:1.3});
-  run('walk then stop, no target',25,{walk:1.3,far:9});
+  run('walk then stop, no target',25,{walk:1.3,far:9,pitch:15});
   run('turn away and stay there, no target',20,{yaw:t=>t<6?0:Math.min(90,(t-6)*60)});
   run('phone waved about, no target',20,{yaw:t=>t<5?0:70*Math.sin(t*1.7),pitchBy:t=>t<5?0:28*Math.sin(t*1.1)});
   run('phone waved about, target',20,{target:true,yaw:t=>t<5?0:70*Math.sin(t*1.7),pitchBy:t=>t<5?0:28*Math.sin(t*1.1)});

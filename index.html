@@ -142,7 +142,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '19';                 // set by ship.sh
+const VERSION = '20';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -222,10 +222,14 @@ async function askMotion(){
   addEventListener('deviceorientationabsolute',onOri);
 }
 let lastStep=null;               // how fast you're walking, from GPS
+let hoverV=0, hoverT=0, asPhone=false;
 function walkSpeed(){
   if (replay||mode==='slam') return leading?Math.max(camV,.8):0;
-  if (SIM) return down('arrowup','w')?(down('shift')?3:1.4):0;
-  return mode==='hover'&&lastStep&&performance.now()-lastStep.t<4000 ? lastStep.v : 0;
+  if (SIM&&!asPhone) return down('arrowup','w')?(down('shift')?3:1.4):0;
+  if (mode!=='hover') return 0;
+  // No camera tracking: your steps say whether you're walking right now, GPS says how fast. Eased, so her feet don't stutter.
+  const gps=lastStep&&performance.now()-lastStep.t<4000?lastStep.v:null, want=stepping()?clamp(gps||1.3,.9,3):gps>.7&&!stepsAt.length?gps:0;
+  const dt=clamp(clock-hoverT,0,.2); hoverT=clock; hoverV=lerp(hoverV,want,dt*(want?4:2.5)); return hoverV<.15?0:hoverV;
 }
 function gotFix(n){
   gpsError=''; if (n.speed!=null&&n.speed>=0) lastStep={v:n.speed<.4?0:n.speed,t:performance.now()};
@@ -553,7 +557,7 @@ const rest=ms=>new Promise(ok=>setTimeout(ok,ms));
 async function yourWay(s,plain,dir){
   for (const m of [90,180]){
     await rest(1100);                                       // the free router asks for one request a second at most
-    const from={lat:pos.lat,lng:pos.lng}, up=await directions(project(from,dir,m),s); if (!up) return null;
+    const p=pos||crumbs.at(-1); if (!p) return null; const from={lat:p.lat,lng:p.lng}, up=await directions(project(from,dir,m),s); if (!up) return null;
     const back=Math.abs(wrap(bearing(up.pts[0],pathAt(up,Math.min(50,up.total)))-dir))>115;
     if (!back&&up.total+m<plain.total*1.35+60+120*(s.nos||0)) return makeRoute([from,...up.pts]);
   }
@@ -567,7 +571,7 @@ async function routeTo(s,again){
       const mine=await yourWay(s,got,dir); s.nos=mine?0:(s.nos||0)+1; line=mine?"Okay, fine. Your way works too!":'We really do need to turn around.'; got=mine||got;
     }
     if (stop()!==s||arrived) return;
-    if (got){ s.route=got; follow(got,pos); if (again) say(line); }
+    if (got){ s.route=got; if (pos) follow(got,pos); if (again) say(line); }
     else if (!s.route&&!s.sorry){ s.sorry=true; say("I couldn't get directions, so I'll point straight there."); }
   } finally { s.asking=false; }
 }
@@ -745,7 +749,7 @@ function placeAnchor(dt,h,flat){
   // Walking? With a target she leads toward it. Without one she leads the way you're going, unless you're just walking around her.
   const tracked=mode==='slam', aimH=Math.atan2(camDir.x,-camDir.z), near=(a,b,deg)=>Math.abs(wrap((a-b)/RAD))<deg;
   const target=h, walking=tracked?onFoot():walkSpeed()>.5;
-  walkedFor=walking?walkedFor+dt:0;
+  walkedFor=!walking?0:!tracked||clock-onFootAt<.05?walkedFor+dt:walkedFor;      // only time actually spent moving, not the grace period after
   if (walking&&(target!=null||!tracked||walkedFor>.9)){        // a single step isn't a walk
     const byCam=Math.atan2(paceV.x,-paceV.z);              // trust the camera's idea of your heading only when it's clear and agrees with your aim
     walkH=!tracked?aimH:paceV.length()>.8&&trackOK&&near(byCam,aimAvg(),75)?byCam:target!=null&&paceV.length()>.5?byCam:aimAvg();
@@ -895,7 +899,7 @@ function stage(s,c){
    your steps show where that direction really is in the AR world. Once that's known, it outranks the compass. */
 let streetFor=0;
 function trueUp(dt){
-  const r=stop()?.route; if (mode!=='slam'||yawOff==null||walkedFor<3||arrived||!pos) return;
+  const r=stop()?.route; if ((mode!=='slam'&&(mode!=='hover'||SIM&&!asPhone))||yawOff==null||walkedFor<3||arrived||!pos) return;
   let st=null;
   if (r){
     if (r.off>20||r.turns.some(t=>Math.abs(t.m-r.done)<14)) return;
@@ -1310,7 +1314,7 @@ if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,cam
     D.root.traverse(o=>{ if(!ok||!o.isMesh||o.isInstancedMesh||o.renderOrder<0) return; const p=o.geometry.attributes.position; for(let i=0;i<p.count;i+=3){ q.fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld).project(camera); if(Math.abs(q.x)>1||Math.abs(q.y)>1){ ok=false; return; } } });
     return ok; }, closest:()=>closest(),
   anchorAt:()=>anchor&&[anchor.x,anchor.z],
-  rig(){ mode='slam'; compassFix=0; stops=[]; idx=via=0; arrived=false; placed=false; yawOff=null; yawAge=0; clock=0; flying=0; nextFly=1e9; vel.set(0,0,0); camHeading=null; pos=null;
+  rig(m){ mode=m||'slam'; asPhone=mode==='hover'; hoverV=hoverT=0; compassFix=0; stops=[]; idx=via=0; arrived=false; placed=false; yawOff=null; yawAge=0; clock=0; flying=0; nextFly=1e9; vel.set(0,0,0); camHeading=null; pos=null;
     window.__reset?.(); D.root.position.set(0,0,0); const c=new THREE.PerspectiveCamera(60,.5,.05,100); stage(new THREE.Scene(),c); return c; },
   setGoal(m){ pos={lat:40.7,lng:-74,acc:8}; stops=[{name:'test',...project(pos,0,m)}]; },
   street(m){ __t.setGoal(m); stops[0].route=makeRoute([pos,project(pos,0,m)]); stops[0].asked=clock; },
