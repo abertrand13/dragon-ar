@@ -142,7 +142,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '18';                 // set by ship.sh
+const VERSION = '19';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -683,7 +683,7 @@ const v=new THREE.Vector3(), want=new THREE.Vector3(), vel=new THREE.Vector3(), 
 let anchor=null;              // the one spot on the pavement she belongs to, fixed in the AR world
 let badFor=0, camV=0, hold=false, trackOK=false, wokeAt=0;
 const camWas=new THREE.Vector3();
-window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; aimTilt=.3; aimSide=0; idleFor=0; stepsAt=[]; onFootAt=-9; lastStep=null; streetFor=0; was0=null; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
+window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; paceV.set(0,0,0); aimV.set(0,0,0); leanV=0; crumbs=[]; aimTilt=.3; aimSide=0; idleFor=0; stepsAt=[]; onFootAt=-9; lastStep=null; streetFor=0; was0=null; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
 /* Keeping all of her on screen. Think of her as a ball of radius R: it fits a view of half-angle a from R/sin(a) away.
    A phone held upright is narrow (about 16 degrees each side), so the width decides. */
 const MIDDLE=.5*CFG.size, WIDE=.86*CFG.size, TALL=.55*CFG.size, UI=.8;     // UI: leave room for the bars at top and bottom
@@ -716,17 +716,20 @@ function lookSpot(){
   return new THREE.Vector3(camera.position.x+Math.sin(h)*d,0,camera.position.z-Math.cos(h)*d);
 }
 /* Staying in the picture while she leads. She keeps to the path at her usual distance as long as that's comfortably in view.
-   If your phone droops she comes closer, if it's raised she goes further out, and she edges up to 12 degrees sideways.
+   If your phone droops she comes closer, if it's raised she goes further out, and she edges up to 16 degrees sideways.
    It follows a slow average of your aim with slack in the middle, so bobbing and quick glances don't move her. */
 let aimTilt=.3, aimSide=0;
 function frameUp(dt,h){
   const tilt=Math.atan2(-camDir.y,Math.hypot(camDir.x,camDir.z)); aimTilt=lerp(aimTilt,tilt,dt*1.8);
   const [,b]=halfAngles(), slack=b*.38, tall=Math.max(.4,eye()-MIDDLE), at=a=>a>.02?tall/Math.tan(Math.min(a,1.5)):99;
   const want=clamp(clamp(CFG.leadM,at(aimTilt+slack),at(aimTilt-slack)),closest()*1.15,7);
-  const off=wrap((Math.atan2(camDir.x,-camDir.z)-h)/RAD), push=Math.abs(off)>70?0:Math.sign(off)*clamp(Math.abs(off)-5,0,12);
+  const off=wrap((Math.atan2(camDir.x,-camDir.z)-h)/RAD), push=Math.abs(off)>70?0:Math.sign(off)*clamp(Math.abs(off)-3,0,16);
   aimSide=lerp(aimSide,push,dt*.9);
   return want;
 }
+// Slow averages, so she follows where you're headed and not every twitch in the tracking
+const paceV=new THREE.Vector3(), aimV=new THREE.Vector3(); let leanV=0;
+const aimAvg=()=>Math.atan2(aimV.x,-aimV.z);
 let leading=false, walkH=0;     // is she leading you right now, and which way are you walking (radians, 0 = away from the start)
 const camVec=new THREE.Vector3();
 let leadH=0, walkedFor=0, idleFor=0;
@@ -734,7 +737,8 @@ function placeAnchor(dt,h,flat){
   // In poor light the engine updates in clumps, so measure over the time since it last moved rather than one frame
   const c=camera.position, went=Math.hypot(c.x-camWas.x,c.z-camWas.z), gap=went>1e-4?idleFor+dt:0, step=gap?went/gap:0; idleFor=gap?0:idleFor+dt;
   if (gap&&step<6) camVec.lerp(ballAt.set((c.x-camWas.x)/gap,0,(c.z-camWas.z)/gap),clamp(gap*4,0,1)); else if (idleFor>.5) camVec.multiplyScalar(Math.max(0,1-dt*4));   // smoothed, so hand shake cancels out
-  camWas.copy(c); camV=camVec.length();
+  camWas.copy(c); camV=camVec.length(); paceV.lerp(camVec,clamp(dt*1.3,0,1));
+  if (aimV.lengthSq()<1e-6) aimV.set(camDir.x,0,camDir.z); else aimV.lerp(ballAt.set(camDir.x,0,camDir.z),clamp(dt*.9,0,1));
   if (!flat){ leading=false; return; }
   if (!anchor){ if (mode!=='slam'||trackOK||clock-wokeAt>5) anchor=lookSpot(); return; }
   const led=leading; leading=false; if (hold) return;
@@ -743,7 +747,8 @@ function placeAnchor(dt,h,flat){
   const target=h, walking=tracked?onFoot():walkSpeed()>.5;
   walkedFor=walking?walkedFor+dt:0;
   if (walking&&(target!=null||!tracked||walkedFor>.9)){        // a single step isn't a walk
-    walkH=tracked&&camV>.35?Math.atan2(camVec.x,-camVec.z):aimH;
+    const byCam=Math.atan2(paceV.x,-paceV.z);              // trust the camera's idea of your heading only when it's clear and agrees with your aim
+    walkH=!tracked?aimH:paceV.length()>.8&&trackOK&&near(byCam,aimAvg(),75)?byCam:target!=null&&paceV.length()>.5?byCam:aimAvg();
     leading = h!=null || (!arrived && near(walkH,aimH,60) && (walkedFor>2.5 || near(walkH,Math.atan2(anchor.x-c.x,-(anchor.z-c.z)),75)));
     if (leading&&h==null) h=walkH;
   }
@@ -754,7 +759,7 @@ function placeAnchor(dt,h,flat){
   if (leading) lead=lerp(lead,frameUp(dt,h),dt*1.8); else { aimSide=lerp(aimSide,0,dt); lead=lerp(lead,Math.max(CFG.leadM,closest()),dt); }
   if (leading){                                              // swing round to the new direction on an arc, starting from where she is
     if (!led) leadH=dirNow;
-    leadH+=clamp(wrap((h-leadH)/RAD+aimSide)*1.8,-45,45)*RAD*dt; h=leadH;
+    const e=wrap((h-leadH)/RAD+aimSide), slackE=Math.sign(e)*Math.max(0,Math.abs(e)-2.5); leadH+=clamp(slackE*(Math.abs(e)>30?1.8:.9),-45,45)*RAD*dt; h=leadH;
   }
   const spotAt=(a,d)=>new THREE.Vector3(c.x+Math.sin(a)*d,0,c.z-Math.cos(a)*d), sitD=Math.max(CFG.sitM,closest());
   if (leading){ anchor.copy(spotAt(h,lead)); badFor=0; return; }
@@ -859,7 +864,7 @@ function animate(dt,guiding,way){
   }
   else if (state==='lead'||state==='glide'||state==='checkIn'){
     const lean=Math.hypot(gx,gz)>.3?clamp(wrap((Math.atan2(gx,gz)-way)/RAD),-35,35):0;
-    steer(way+lean*RAD,170,dt);
+    leanV=lerp(leanV,Math.abs(lean)<12?0:lean,dt*2.5); steer(way+leanV*RAD,170,dt);
   }
   else if (state==='relocate'||state==='rushAhead'){ if (dist>.25) steer(Math.atan2(want.x-p.x,want.z-p.z),200,dt); }
   else if (state==='lap'){ if (pace>.2) steer(Math.atan2(vel.x,vel.z),300,dt); }
@@ -890,10 +895,18 @@ function stage(s,c){
    your steps show where that direction really is in the AR world. Once that's known, it outranks the compass. */
 let streetFor=0;
 function trueUp(dt){
-  const r=stop()?.route; if (mode!=='slam'||!r||yawOff==null||camV<.8||r.off>18||r.turns.some(t=>Math.abs(t.m-r.done)<14)) return;
-  const st=bearing(pathAt(r,r.done-5),pathAt(r,r.done+10)), miss=wrap(st-Math.atan2(camVec.x,-camVec.z)/RAD-yawOff);
-  if (Math.abs(miss)>50) return;                            // crossing the road or going the other way: that says nothing about the compass
-  streetFor+=dt; if (streetFor>1) yawOff=wrap(yawOff+miss*clamp(dt/2.5,0,1));
+  const r=stop()?.route; if (mode!=='slam'||yawOff==null||walkedFor<3||arrived||!pos) return;
+  let st=null;
+  if (r){
+    if (r.off>20||r.turns.some(t=>Math.abs(t.m-r.done)<14)) return;
+    const h=r.hist||(r.hist=[]); if (!h.length||clock-h.at(-1)[0]>.9) h.push([clock,r.done]); while (h.length>9) h.shift();
+    if (r.done-h[0][1]<4) return;                           // GPS must agree that you're getting along this street
+    st=bearing(pathAt(r,r.done-5),pathAt(r,r.done+10));
+  } else { const b=[...crumbs].reverse().find(c=>distM(c,pos)>25); if (!b) return; st=bearing(b,pos); }      // no street: use your GPS track
+  // Your heading in the AR world: from the camera's movement when that's clear, otherwise from where you've been pointing the phone
+  const clear=trackOK&&paceV.length()>.9, miss=wrap(st-(clear?Math.atan2(paceV.x,-paceV.z):aimAvg())/RAD-yawOff);
+  if (Math.abs(miss)>60) return;                            // crossing the road or going the other way: that says nothing about the compass
+  streetFor+=dt; if (Math.abs(miss)>3) yawOff=wrap(yawOff+miss*clamp(dt/3,0,1));
 }
 /* Phones sometimes hand over a garbage camera reading. Skip that frame, and if anything of hers ever stops being a number, start her afresh. */
 let glitches=0, farFor=0, lastErr='', jumps=0, was0=null;
@@ -909,7 +922,7 @@ function rideAlong(dt){
   const spun=wrap(yaw-w.yaw), felt=camHeading!=null&&w.h!=null?wrap(camHeading-w.h):spun, j=wrap(spun-felt);
   if (Math.abs(j)>6&&Math.abs(spun)/lag>200&&Math.hypot(camDir.x,camDir.z)>.4){
     for (const o of [p,anchor]){ v.set(o.x-c.x,0,o.z-c.z).applyAxisAngle(camera.up,-j*RAD); o.x=c.x+v.x; o.z=c.z+v.z; }
-    vel.applyAxisAngle(camera.up,-j*RAD); camVec.applyAxisAngle(camera.up,-j*RAD); faceYaw-=j*RAD; leadH+=j*RAD; walkH+=j*RAD; D.shift(-j*RAD); if (yawOff!=null) yawOff=wrap(yawOff-j); moved=true;
+    vel.applyAxisAngle(camera.up,-j*RAD); camVec.applyAxisAngle(camera.up,-j*RAD); paceV.applyAxisAngle(camera.up,-j*RAD); aimV.applyAxisAngle(camera.up,-j*RAD); faceYaw-=j*RAD; leadH+=j*RAD; walkH+=j*RAD; D.shift(-j*RAD); if (yawOff!=null) yawOff=wrap(yawOff-j); moved=true;
   }
   if (moved) jumps++;
 }
@@ -927,8 +940,8 @@ function step(dt){
   camera.updateMatrixWorld();
   if (!good(camera.matrixWorld.elements)||!good(camera.projectionMatrix.elements)||!Number.isFinite(dt)){ glitches++; return; }
   camera.getWorldDirection(camDir);
-  if (!good([...D.root.position.toArray(),...vel.toArray(),...camVec.toArray(),aimTilt,aimSide,faceYaw,turnV,lead,leadH,camV,relWas,...(anchor?anchor.toArray():[])])||(yawOff!=null&&!Number.isFinite(yawOff))){
-    glitches++; D.heal(); vel.set(0,0,0); camVec.set(0,0,0); faceYaw=turnV=leadH=camV=relWas=aimSide=0; aimTilt=.3; lead=CFG.leadM; if (!Number.isFinite(yawOff??0)) yawOff=null; camWas.copy(camera.position); comeHere();
+  if (!good([...D.root.position.toArray(),...vel.toArray(),...camVec.toArray(),...paceV.toArray(),...aimV.toArray(),leanV,aimTilt,aimSide,faceYaw,turnV,lead,leadH,camV,relWas,...(anchor?anchor.toArray():[])])||(yawOff!=null&&!Number.isFinite(yawOff))){
+    glitches++; D.heal(); vel.set(0,0,0); camVec.set(0,0,0); faceYaw=turnV=leadH=camV=relWas=aimSide=0; aimTilt=.3; lead=CFG.leadM; if (!Number.isFinite(yawOff??0)) yawOff=null; camWas.copy(camera.position); paceV.set(0,0,0); aimV.set(0,0,0); leanV=0; comeHere();
   }
   rideAlong(dt);
   // Left behind, or tracking jumped? After a moment she flies in to join you. (Not while she's waiting at a stop.)
@@ -966,8 +979,8 @@ function step(dt){
   D.rise=vel.y;
   if (state==='relocate'){ const e=wrap((Math.atan2(want.x-D.root.position.x,want.z-D.root.position.z)-faceYaw)/RAD); v.multiplyScalar(clamp(Math.cos(e*RAD),.12,1)); }   // turn first, then walk
   // Leading: she matches your pace, whatever it is, and adds more to catch up when she's behind
-  const pull=leading?2.4:1.6; v.multiplyScalar(pull).clampLength(0,block?5:leading?4.5:3.2); if (leading&&mode==='slam') v.add(camVec);
-  if (moving||arrived||leading){ vel.lerp(v,clamp(dt*(leading?5:4),0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
+  const pull=leading?2.4:1.6; v.multiplyScalar(pull).clampLength(0,block?5:leading?4.5:3.2); if (leading&&mode==='slam') v.add(paceV);
+  if (moving||arrived||leading){ vel.lerp(v,clamp(dt*(leading?3.5:4),0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
   D.root.position.addScaledVector(vel,dt); D.root.position.y=Math.max(0,D.root.position.y); D.speed=Math.max(Math.hypot(vel.x,vel.z),arrived?0:walkSpeed());
 
   animate(dt,guiding,Math.PI-(leading?leadH:guiding?(brg-yawOff)*RAD:walkH));
