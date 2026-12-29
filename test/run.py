@@ -65,10 +65,13 @@ def main():
             c = b.new_context(**{'viewport': {'width': 390, 'height': 780}, 'permissions': list(perms),
                 'geolocation': {'latitude': 40.7, 'longitude': -74, 'accuracy': 8}, **k})
             g = c.new_page(); g.set_default_timeout(30000); g.route('**/cdn.jsdelivr.net/**', lib)
-            g.asked = []
+            g.asked = []; g.east = 0
+            def grid(a, b):             # south of a line, the streets also go across and then up to the destination
+                return {'code': 'Ok', 'routes': [{'geometry': {'coordinates': [a, [b[0], a[1]], b]}}]}
             def directions(r):          # pretend street: 120 m north, then 120 m east, from wherever you ask
                 a = [float(x) for x in re.search(r'/foot/([-\d.]+),([-\d.]+);', r.request.url).groups()]; g.asked.append(a)
                 if not roads: return r.abort()
+                if g.east and a[1] < g.east: return r.fulfill(json=grid(a, [float(x) for x in re.search(r';([-\d.]+),([-\d.]+)', r.request.url).groups()]), headers={'access-control-allow-origin': '*'})
                 k = 1 / 111195; e = k / math.cos(math.radians(a[1]))
                 r.fulfill(json={'code': 'Ok', 'routes': [{'geometry': {'coordinates': [a, [a[0], a[1] + 60 * k], [a[0], a[1] + 120 * k], [a[0] + 60 * e, a[1] + 120 * k], [a[0] + 120 * e, a[1] + 120 * k]]}}]}, headers={'access-control-allow-origin': '*'})
             g.route('**/routing.openstreetmap.de/**', directions)
@@ -122,6 +125,8 @@ def main():
         print("Can't lose her")
         for name, x in g.evaluate((ROOT / 'test' / 'lost.js').read_text()).items():
             check(name + ': she is with you afterwards', x['near_pct'] >= 85 and not x['err'], x)
+            if name.startswith('you '): check(name + ': she stays ahead', x['closest'] > 4.1 and x['farthest'] < 5.3, f"{x['closest']} to {x['farthest']} m")
+            if 'drifts' in name: check(name + ": she doesn't shrink or grow", x['size_change_pct'] <= 15, f"{x['size_change_pct']}% change")
 
         print('Recorder')
         R = g.evaluate("""()=>{ const c=__t.rig(); let z=0; const go=n=>{for(let i=0;i<n;i++){__t.sense(0,0);__t.tick(1/30);}};
@@ -224,6 +229,16 @@ def main():
         check('announces the turn, then follows the next street', 'right' in said and abs(c - 90) < 8, f'"{said}" then {c:.0f} deg')
         n = len(g.asked); go(0, 60); [g.wait_for_timeout(1000) for _ in range(20) if len(g.asked) == n]
         check('finds a new route if you leave this one', len(g.asked) > n)
+        for works in (True, False):
+            g = page(); g.click('#go'); settle_on(); g.click('text=Choose on a map'); g.wait_for_selector('.leaflet-tile-loaded', state='attached'); g.mouse.click(260, 300)
+            g.wait_for_function("document.getElementById('mapInfo').textContent.includes('min')"); g.click('#mapGo'); g.wait_for_timeout(1200)
+            o = g.evaluate("__t.st().stops[0].route.pts[0]"); g.east = o['lat'] - 130 * K if works else 0
+            want = 'Your way works' if works else 'need to turn around'; heard = False
+            for n in range(0, -400, -8):          # keep walking south until she makes up her mind
+                g.evaluate('p=>__t.at(p[0],p[1])', [o['lat'] + n * K, o['lng']]); g.wait_for_timeout(1100)
+                if want in g.inner_text('#bubble'): heard = True; break
+            b_ = g.evaluate('__t.guide().brg')
+            check('you take another street that works: she goes with it' if works else "you take a way that doesn't work: she says turn around", heard and (abs(b_) > 60 if works else abs(b_) < 30), f"\"{g.inner_text('#bubble')}\" and points to {b_:.0f} deg (you walked to 180)")
         g = page(roads=False); g.click('#go'); settle_on(); g.click('text=Choose on a map'); g.wait_for_selector('.leaflet-tile-loaded', state='attached'); g.mouse.click(260, 300)
         g.wait_for_function("document.getElementById('mapInfo').textContent.includes('straight')"); g.click('#mapGo'); g.wait_for_timeout(500)
         check('no directions available: points straight there', g.evaluate('__t.guide().brg') is not None)
