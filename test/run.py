@@ -119,6 +119,10 @@ def main():
         w = m['wrong way']; check('wrong way: stands up and waves in front of you, more than once', w['waves'] >= 2 and w['tall'] > .5 and w['eyesOnYou'] > 90 and w['onScreen'] > 90, f"{w['waves']} waves, {w['tall']} m tall, eyes on you {w['eyesOnYou']}%, on screen {w['onScreen']}%")
         check('sideways is not the wrong way', m['sideways']['waves'] == 0)
 
+        print("Can't lose her")
+        for name, x in g.evaluate((ROOT / 'test' / 'lost.js').read_text()).items():
+            check(name + ': she is with you afterwards', x['near_pct'] >= 85 and not x['err'], x)
+
         print('Recorder')
         R = g.evaluate("""()=>{ const c=__t.rig(); let z=0; const go=n=>{for(let i=0;i<n;i++){__t.sense(0,0);__t.tick(1/30);}};
           c.position.set(0,1.45,0); c.rotation.set(-.5,0,0); go(90); __t.startRec();

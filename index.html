@@ -142,7 +142,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '13';                 // set by ship.sh
+const VERSION = '14';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -484,6 +484,7 @@ function makeDragon(){
     } };
   // For tests: the body line and feet, in the dragon's own units
   D.shape=()=>({ line:P.map(p=>p.toArray()), feet:legs.map(L=>{ L.g.updateMatrix(); return {front:L.front,side:L.side,at:L.foot.position.clone().applyMatrix4(L.g.matrix).toArray()}; }) });
+  D.heal=()=>{ go=1; phase=fun=puff=glance=eyes2=lids=open=beat=0; stride=plump=1; D.dance=D.fire=D.spin=0; head.rotation.set(0,0,0); jaw.rotation.set(0,0,0); D.reset(); };
   D.reset=()=>{ trail.length=0; bend=glance=0; for (const k in mix) mix[k]=0; };
   D.mix=mix; D.eyesOpen=()=>eyes.visible?eyes.scale.y:0;
   D.walking=()=>go;
@@ -581,7 +582,7 @@ function dock(){
   const d=$('dock'); d.replaceChildren();
   const b=(t,c,f)=>{ const e=document.createElement('button'); e.textContent=t; e.className=c; e.onclick=f; d.append(e); return e; };
   if (arrived) b(idx+1<stops.length?'Next stop':STOPS.length?'Finish':'Again','go',nextStop);
-  else if (stop()){ b("I'm here!",'',arrive); if (!STOPS.length) b('Map','quiet',openMap); }
+  else if (stop()){ b("I'm here!",'',arrive); b('Call her','',()=>comeHere('Coming!')); if (!STOPS.length) b('Map','quiet',openMap); }
   else if (STOPS.length) return;
   else {
     b('Choose on a map','go',openMap);
@@ -589,6 +590,7 @@ function dock(){
       if(!pos) return say("I don't know where we are yet. Give GPS a moment.");
       if(camHeading==null) return say('Tip the phone back, like reading a map, for a second.');
       setTest(project(pos,camHeading+compassFix,CFG.testAheadM),'Test treasure',true); });
+    b('Call her','quiet',()=>comeHere('Coming!'));
   }
 }
 
@@ -680,7 +682,7 @@ const camVec=new THREE.Vector3();
 let leadH=0, walkedFor=0;
 function placeAnchor(dt,h,flat){
   const c=camera.position, step=Math.hypot(c.x-camWas.x,c.z-camWas.z)/dt;
-  if (step<5) camVec.lerp(ballAt.set((c.x-camWas.x)/dt,0,(c.z-camWas.z)/dt),clamp(dt*4,0,1));   // smoothed, so hand shake cancels out
+  if (step<14) camVec.lerp(ballAt.set((c.x-camWas.x)/dt,0,(c.z-camWas.z)/dt),clamp(dt*4,0,1));   // smoothed, so hand shake cancels out
   camWas.copy(c); camV=camVec.length();
   if (!flat){ leading=false; return; }
   if (!anchor){ if (mode!=='slam'||trackOK||clock-wokeAt>5) anchor=lookSpot(); return; }
@@ -843,9 +845,28 @@ function trueUp(dt){
   if (Math.abs(miss)>50) return;                            // crossing the road or going the other way: that says nothing about the compass
   streetFor+=dt; if (streetFor>1) yawOff=wrap(yawOff+miss*clamp(dt/2.5,0,1));
 }
+/* Phones sometimes hand over a garbage camera reading. Skip that frame, and if anything of hers ever stops being a number, start her afresh. */
+let glitches=0, farFor=0, lastErr='';
+const good=a=>{ for (const x of a) if (!Number.isFinite(x)) return false; return true; };
+// Brings her to where you're looking: she drops in from the sky
+function comeHere(why){
+  anchor=null; placed=false; block=null; wrongFor=0; badFor=0; flying=0; farFor=0; hold=false; wake=true; vel.set(0,0,0); wokeAt=clock-9; leading=false;
+  if (why) say(why);
+}
 function tick(dt){
+  try { step(dt); } catch(e){ lastErr=String(e&&e.message||e).slice(0,80); console.error(e); D.heal(); comeHere(); }
+}
+function step(dt){
   dt=Math.min(dt,.05); clock+=dt;
-  camera.updateMatrixWorld(); camera.getWorldDirection(camDir);
+  camera.updateMatrixWorld();
+  if (!good(camera.matrixWorld.elements)||!good(camera.projectionMatrix.elements)||!Number.isFinite(dt)){ glitches++; return; }
+  camera.getWorldDirection(camDir);
+  if (!good([...D.root.position.toArray(),...vel.toArray(),...camVec.toArray(),faceYaw,turnV,lead,leadH,camV,relWas,...(anchor?anchor.toArray():[])])||(yawOff!=null&&!Number.isFinite(yawOff))){
+    glitches++; D.heal(); vel.set(0,0,0); camVec.set(0,0,0); faceYaw=turnV=leadH=camV=relWas=0; lead=CFG.leadM; if (!Number.isFinite(yawOff??0)) yawOff=null; camWas.copy(camera.position); comeHere();
+  }
+  // Left behind, or tracking jumped? After a moment she flies in to join you. (Not while she's waiting at a stop.)
+  const apart=placed?Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z):0;
+  farFor=apart>9&&!(arrived&&(state==='sleep'||state==='yawn'))?farFor+dt:0; if (farFor>1.5) comeHere('Wait for me!');
   const camYaw=Math.atan2(camDir.x,-camDir.z)/RAD, flat=Math.hypot(camDir.x,camDir.z)>.3;
 
   // Learn how the AR world is turned relative to true north: an average that settles, so compass noise fades out.
@@ -876,7 +897,7 @@ function tick(dt){
   if (flying>0||off>.1) moving=true; else if (off<.02) moving=false;
   D.rise=vel.y;
   if (state==='relocate'){ const e=wrap((Math.atan2(want.x-D.root.position.x,want.z-D.root.position.z)-faceYaw)/RAD); v.multiplyScalar(clamp(Math.cos(e*RAD),.12,1)); }   // turn first, then walk
-  if (moving||arrived){ vel.lerp(v.multiplyScalar(1.6).clampLength(0,block?5:leading?4.2:3.2),clamp(dt*4,0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
+  if (moving||arrived){ vel.lerp(v.multiplyScalar(1.6).clampLength(0,Math.max(block?5:leading?4.2:3.2,camV*1.5)),clamp(dt*4,0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
   D.root.position.addScaledVector(vel,dt); D.root.position.y=Math.max(0,D.root.position.y); D.speed=Math.max(Math.hypot(vel.x,vel.z),arrived?0:walkSpeed());
 
   animate(dt,guiding,Math.PI-(leading?leadH:guiding?(brg-yawOff)*RAD:walkH));
@@ -913,7 +934,7 @@ function hud(d,brg,g,camYaw){
     e.textContent=rel>0?'Dragon →':'← Dragon'; e.style.left=rel>0?'auto':'12px'; e.style.right=rel>0?'12px':'auto';
   }
   if (!$('debug').hidden) $('dbgText').textContent=
-    `mode      ${mode}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s\ndoing     ${state}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
+    `mode      ${mode}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s\ndoing     ${state}\nshe is    ${placed?`${Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z).toFixed(1)} m away, height ${D.root.position.y.toFixed(1)}`:'not here yet'}\nyou       ${camera.position.toArray().map(x=>x.toFixed(1)).join(' ')}\nglitches  ${glitches}${lastErr?' '+lastErr:''}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
     `to target ${brg==null?'-':Math.round((brg+360)%360)}°  ${d==null?'':Math.round(d)+' m'}\ncompass   ${compassFix>0?'+':''}${compassFix}°`;
 }
 
@@ -1199,7 +1220,7 @@ $('go').onclick=async()=>{
   }
 };
 if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,camHeading,arrived,yawOff,mode,stops}),headingOf,onOri,set:(p,h)=>{pos=p;camHeading=h;},
-  guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
+  comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
   // For test/anchor.js: a camera with no screen, so placement can be tested on its own
   at(lat,lng){ simPos={lat,lng}; pos=null; }, openReplay, startRec, grade, recFile:()=>lastFile, inFrame(){                       // true if every point of her is really on screen
     D.root.updateMatrixWorld(true); camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert(); const q=new THREE.Vector3(); let ok=true;
