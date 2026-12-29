@@ -24,6 +24,8 @@
   #sim button { font-size:14px; padding:9px 12px; margin-top:6px; }
   body.sim #debug { left:auto; right:14px; top:154px; }
   body.sim #stage { cursor:grab; }
+  #tapPad { position:fixed; inset:0; touch-action:none; }
+  body.ar { background:transparent !important; } html:has(body.ar) { background:transparent; }
   button { font:inherit; font-weight:700; border:0; border-radius:14px; padding:13px 18px; background:var(--paper); color:var(--ink); }
   button:active { transform:scale(.97); }
   button.go { background:var(--ember); color:#2a0f00; }
@@ -72,6 +74,7 @@
 <img id="pic" alt="" hidden>
 <canvas id="stage"></canvas>
 
+<div id="tapPad" hidden></div>
 <div id="hud" hidden>
   <div id="nav">
     <svg id="needle" viewBox="-20 -20 40 40" aria-hidden="true"><path d="M0-17 12 14 0 7-12 14Z" fill="#f0702a"/></svg>
@@ -116,6 +119,7 @@
   <p>Stop walking before you look at the screen near a street.</p>
   <label><input type="checkbox" id="slam" checked> Lock the dragon to the pavement (turn off if it's dark or jittery)</label>
   <p id="err" role="alert"></p>
+  <button id="pickFirst">Choose a destination first</button>
   <button class="go" id="go">Wake the dragon</button>
   <small><b id="ver"></b><br>AR tracking by the 8th Wall engine, © Niantic Spatial, Inc., used under the
     <a href="https://github.com/8thwall/engine/blob/main/LICENSE">8th Wall engine license</a> and provided without warranty.</small>
@@ -142,7 +146,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '20';                 // set by ship.sh
+const VERSION = '21';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -237,7 +241,10 @@ function gotFix(n){
   pos = pos ? {lat:pos.lat+(n.lat-pos.lat)*k, lng:pos.lng+(n.lng-pos.lng)*k, acc:n.acc} : n;
   dropCrumb(); keepRoute(); checkArrival();
 }
+let gpsAsked=false;
+const gpsReady=ms=>new Promise(ok=>{ const t0=performance.now(), f=()=>pos||gpsError||performance.now()-t0>ms?ok():setTimeout(f,150); f(); });
 function watchGps(){
+  gpsAsked=true;
   if (!navigator.geolocation){ gpsError='This browser has no location access'; return; }
   navigator.geolocation.watchPosition(p=>{
     gotFix({lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy,speed:p.coords.speed});
@@ -550,7 +557,7 @@ async function directions(a,b){
 // Which way you've really been walking, from the last 20 m or so of GPS. Null if you've been standing around.
 let crumbs=[];
 function dropCrumb(){ if (!crumbs.length||distM(crumbs.at(-1),pos)>4) crumbs.push({lat:pos.lat,lng:pos.lng,t:clock}); while (crumbs.length>12||crumbs.length&&clock-crumbs[0].t>60) crumbs.shift(); }
-function going(){ const b=[...crumbs].reverse().find(c=>distM(c,pos)>16); return b?bearing(b,pos):null; }
+function going(){ const p=pos||crumbs.at(-1), b=p&&[...crumbs].reverse().find(c=>distM(c,p)>16); return b?bearing(b,p):null; }
 const rest=ms=>new Promise(ok=>setTimeout(ok,ms));
 /* You've gone your own way. Would it work? Plan from the street ahead of you: if that gets there without doubling back,
    and isn't much longer, your way it is. Each time you insist, she puts up with a longer detour. */
@@ -605,7 +612,7 @@ function checkArrival(){
 }
 function arrive(){
   if (arrived||!stop()) return;
-  arrived=true; flying=0; D.dance=5; D.fire=3;
+  arrived=true; keepDest(); flying=0; D.dance=5; D.fire=3;
   say(stop().arrive||'We made it!',8000); navigator.vibrate?.([80,60,160]); dock();
 }
 function nextStop(){
@@ -661,7 +668,7 @@ async function pick(p,known){
   line=L.polyline((r?r.pts:[pos,p]).map(q=>[q.lat,q.lng]),{color:'#c4470d',weight:6,opacity:.85,dashArray:r?null:'4 10'}).addTo(map); map.fitBounds(line.getBounds(),{padding:[50,50],maxZoom:18});
   $('mapInfo').textContent=r?`${p.name} · ${pretty(r.total)}, about ${Math.max(1,Math.round(r.total/80))} min`:`${p.name} · no walking directions, so she'd point straight there`;
 }
-$('mapGo').onclick=()=>{ const p=picked; if (!p) return; $('mapBox').hidden=true;
+$('mapGo').onclick=()=>{ const p=picked; if (!p) return; $('mapBox').hidden=true; setTimeout(()=>{ label(); keepDest(); },0);
   setTest(p,p.name); if (p.route){ const s=stop(); s.route=makeRoute(p.route.pts); s.asked=clock; keepRoute(); } };
 $('mapClose').onclick=()=>{ $('mapBox').hidden=true; };
 $('mapFind').onsubmit=async e=>{
@@ -695,7 +702,8 @@ const inv=new THREE.Matrix4(), ballAt=new THREE.Vector3();
 /* The engine's idea of height drifts as you walk. Left alone, she'd sink away below you and look like she's shrinking.
    But a phone in the hand is always 1 to 1.7 m above the pavement, so the ground is kept there. */
 let groundY=0; const world=new THREE.Group(), eye=()=>camera.position.y-groundY;
-function keepGround(dt){ if (mode!=='slam') return; const e=eye(), miss=e>1.7?e-1.7:e<1?e-1:0; groundY+=miss*clamp(dt*2,0,1); world.position.y=groundY; }
+function keepGround(dt){ if (mode!=='slam') return; if (floorY!=null){ groundY=lerp(groundY,floorY,dt*2); world.position.y=groundY; return; }
+  const e=eye(), miss=e>1.7?e-1.7:e<1?e-1:0; groundY+=miss*clamp(dt*2,0,1); world.position.y=groundY; }
 let lead=CFG.leadM;
 function halfAngles(){ const e=camera.projectionMatrix.elements; return [Math.atan(1/e[0]),Math.atan(UI/e[5])]; }
 function closest(){                                    // nearest ground distance that can work, when aimed right at her
@@ -739,7 +747,7 @@ const camVec=new THREE.Vector3();
 let leadH=0, walkedFor=0, idleFor=0;
 function placeAnchor(dt,h,flat){
   // In poor light the engine updates in clumps, so measure over the time since it last moved rather than one frame
-  const c=camera.position, went=Math.hypot(c.x-camWas.x,c.z-camWas.z), gap=went>1e-4?idleFor+dt:0, step=gap?went/gap:0; idleFor=gap?0:idleFor+dt;
+  const c=camera.position, went=Math.hypot(c.x-camWas.x,c.z-camWas.z), gap=went>1e-4?idleFor+realDt:0, step=gap?went/gap:0; idleFor=gap?0:idleFor+realDt;
   if (gap&&step<6) camVec.lerp(ballAt.set((c.x-camWas.x)/gap,0,(c.z-camWas.z)/gap),clamp(gap*4,0,1)); else if (idleFor>.5) camVec.multiplyScalar(Math.max(0,1-dt*4));   // smoothed, so hand shake cancels out
   camWas.copy(c); camV=camVec.length(); paceV.lerp(camVec,clamp(dt*1.3,0,1));
   if (aimV.lengthSq()<1e-6) aimV.set(camDir.x,0,camDir.z); else aimV.lerp(ballAt.set(camDir.x,0,camDir.z),clamp(dt*.9,0,1));
@@ -936,18 +944,19 @@ function comeHere(why){
   anchor=null; placed=false; block=null; wrongFor=0; badFor=0; flying=0; farFor=0; hold=false; wake=true; vel.set(0,0,0); wokeAt=clock-9; leading=false;
   if (why) say(why);
 }
+let realDt=.016;                  // how long the frame really took. Animation caps it, but speeds need the truth
 function tick(dt){
   try { step(dt); } catch(e){ lastErr=String(e&&e.message||e).slice(0,80); console.error(e); D.heal(); comeHere(); }
 }
 function step(dt){
-  dt=Math.min(dt,.05); clock+=dt;
+  realDt=Math.min(dt,.5); dt=Math.min(dt,.05); clock+=dt;
   camera.updateMatrixWorld();
   if (!good(camera.matrixWorld.elements)||!good(camera.projectionMatrix.elements)||!Number.isFinite(dt)){ glitches++; return; }
   camera.getWorldDirection(camDir);
   if (!good([...D.root.position.toArray(),...vel.toArray(),...camVec.toArray(),...paceV.toArray(),...aimV.toArray(),leanV,aimTilt,aimSide,faceYaw,turnV,lead,leadH,camV,relWas,...(anchor?anchor.toArray():[])])||(yawOff!=null&&!Number.isFinite(yawOff))){
     glitches++; D.heal(); vel.set(0,0,0); camVec.set(0,0,0); faceYaw=turnV=leadH=camV=relWas=aimSide=0; aimTilt=.3; lead=CFG.leadM; if (!Number.isFinite(yawOff??0)) yawOff=null; camWas.copy(camera.position); paceV.set(0,0,0); aimV.set(0,0,0); leanV=0; comeHere();
   }
-  rideAlong(dt);
+  rideAlong(realDt);
   // Left behind, or tracking jumped? After a moment she flies in to join you. (Not while she's waiting at a stop.)
   const apart=placed?Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z):0;
   keepGround(dt);
@@ -985,7 +994,7 @@ function step(dt){
   // Leading: she matches your pace, whatever it is, and adds more to catch up when she's behind
   const pull=leading?2.4:1.6; v.multiplyScalar(pull).clampLength(0,block?5:leading?4.5:3.2); if (leading&&mode==='slam') v.add(paceV);
   if (moving||arrived||leading){ vel.lerp(v,clamp(dt*(leading?3.5:4),0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
-  D.root.position.addScaledVector(vel,dt); D.root.position.y=Math.max(0,D.root.position.y); D.speed=Math.max(Math.hypot(vel.x,vel.z),arrived?0:walkSpeed());
+  D.root.position.addScaledVector(vel,Math.min(realDt,.2)); D.root.position.y=Math.max(0,D.root.position.y); D.speed=Math.max(Math.hypot(vel.x,vel.z),arrived?0:walkSpeed());
 
   animate(dt,guiding,Math.PI-(leading?leadH:guiding?(brg-yawOff)*RAD:walkH));
   D.update(dt,clock);
@@ -1021,7 +1030,7 @@ function hud(d,brg,g,camYaw){
     e.textContent=rel>0?'Dragon →':'← Dragon'; e.style.left=rel>0?'auto':'12px'; e.style.right=rel>0?'12px':'auto';
   }
   if (!$('debug').hidden) $('dbgText').textContent=
-    `mode      ${mode}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s${stepping()?' steps':''}${gpsWalk()?' gps':''}\ndoing     ${state}\nshe is    ${placed?`${Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z).toFixed(1)} m away, height ${D.root.position.y.toFixed(1)}`:'not here yet'}\nground    ${groundY.toFixed(1)}, phone ${eye().toFixed(1)} above it\nyou       ${camera.position.toArray().map(x=>x.toFixed(1)).join(' ')}\njumps     ${jumps}  glitches ${glitches}${lastErr?' '+lastErr:''}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
+    `mode      ${mode}${engine?' '+engine:''}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s${stepping()?' steps':''}${gpsWalk()?' gps':''}\ndoing     ${state}\nshe is    ${placed?`${Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z).toFixed(1)} m away, height ${D.root.position.y.toFixed(1)}`:'not here yet'}\nground    ${groundY.toFixed(1)}, phone ${eye().toFixed(1)} above it\nyou       ${camera.position.toArray().map(x=>x.toFixed(1)).join(' ')}\njumps     ${jumps}  glitches ${glitches}${lastErr?' '+lastErr:''}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
     `to target ${brg==null?'-':Math.round((brg+360)%360)}°  ${d==null?'':Math.round(d)+' m'}\ncompass   ${compassFix>0?'+':''}${compassFix}°`;
 }
 
@@ -1031,7 +1040,7 @@ const marks=new THREE.Group(); marks.visible=false;
   const x=new THREE.Mesh(new THREE.RingGeometry(.1,.14,24),new THREE.MeshBasicMaterial({color:'#ff3b6b',side:THREE.DoubleSide})); x.rotation.x=-Math.PI/2; x.position.y=.012; marks.add(x); }
 function showMarks(on){ marks.visible=on; if(on&&anchor) marks.position.copy(anchor); }
 // The engine takes the main flat surface it sees at the start as the ground, which can be a bed or a table
-$('groundBtn').onclick=()=>{ if (rec) return; groundY=0; was0=null; streetFor=0; yawAge=0; yawOff=null; if (mode==='slam'&&!SIM){ window.XR8.XrController.recenter(); trackOK=false; wokeAt=clock; }
+$('groundBtn').onclick=()=>{ if (rec) return; groundY=0; was0=null; streetFor=0; yawAge=0; yawOff=null; floorY=null; if (engine==='8th wall'){ window.XR8.XrController.recenter(); trackOK=false; wokeAt=clock; }
   anchor=null; placed=false; $('debug').hidden=true; say('Aim at the actual floor, then hold still.'); };
 $('marksBtn').onclick=()=>showMarks(!marks.visible);
 
@@ -1048,7 +1057,7 @@ function snap(src,w,h){                       // small picture of what the camer
 function startRec(){
   if (rec||replay||!anchor) return;
   $('debug').hidden=true; flying=0; D.dance=0; anchor.copy(lookSpot()); hold=true; showMarks(true);
-  rec={v:1,app:VERSION,mode,phone:navigator.userAgent,aspect:innerWidth/innerHeight,compassFix,t:0,lastPic:-1,lastPts:-1,frames:[],pics:[],points:[],track:[]};
+  rec={v:1,app:VERSION,mode,engine,phone:navigator.userAgent,aspect:innerWidth/innerHeight,compassFix,t:0,lastPic:-1,lastPts:-1,frames:[],pics:[],points:[],track:[]};
   try { if(mode==='slam') window.XR8.XrController.configure({enableWorldPoints:true}); } catch {}
   $('dock').hidden=true; $('coach').hidden=false;
 }
@@ -1112,21 +1121,55 @@ $('repFile').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; try {
 $('repPlay').onclick=()=>{ replay.on=!replay.on; $('repPlay').textContent=replay.on?'Pause':'Play'; };
 $('repSeek').oninput=e=>{ const t=e.target.value/1000*replay.R.frames.at(-1)[0]; seek(t); };
 
+/* ---------- best mode: the phone's own AR (ARCore, through WebXR in Chrome on Android). Real meters, and it finds the floor. ---------- */
+let engine='', floorY=null, arSession=null;
+const arcoreOK=SIM||!navigator.xr?Promise.resolve(false):navigator.xr.isSessionSupported('immersive-ar').catch(()=>false);
+let geoOK=false; navigator.permissions?.query({name:'geolocation'}).then(p=>{ geoOK=p.state==='granted'; }).catch(()=>{});
+let canArcore=false; arcoreOK.then(x=>{ canArcore=x; });
+const askArcore=()=>navigator.xr.requestSession('immersive-ar',{requiredFeatures:['local-floor'],optionalFeatures:['dom-overlay','hit-test'],domOverlay:{root:document.body}});
+async function runArcore(session){
+  mode='slam'; engine='arcore'; floorY=null; arSession=session;
+  const c=document.createElement('canvas'), r=new THREE.WebGLRenderer({canvas:c,alpha:true,antialias:true});
+  r.xr.enabled=true; r.xr.setReferenceSpaceType('local-floor'); await r.xr.setSession(session);
+  document.body.classList.add('ar'); $('stage').hidden=true; $('tapPad').hidden=false; listenTaps($('tapPad'));
+  session.addEventListener('end',()=>location.reload());          // the phone's back button leaves AR: start over
+  const cam=new THREE.PerspectiveCamera(60,.5,.05,200), sc=new THREE.Scene(); cam.position.set(0,1.45,0); placed=false; anchor=null; yawOff=null; yawAge=0; stage(sc,cam); wokeAt=clock;
+  // A ray that points a bit below the middle of the screen, to find the pavement
+  let floor=null; const flat=new THREE.Matrix4();
+  try { const eyes=await session.requestReferenceSpace('viewer'); floor=await session.requestHitTestSource({space:eyes,offsetRay:new XRRay({x:0,y:0,z:0,w:1},{x:0,y:-.45,z:-1,w:0})}); } catch(e){ console.warn('no floor finding:',e.message); }
+  let last=performance.now(), begun; const started=new Promise(ok=>{ begun=ok; });
+  r.setAnimationLoop((now,frame)=>{
+    const n=performance.now(), dt=(n-last)/1000; last=n; const space=r.xr.getReferenceSpace(), pose=frame&&space&&frame.getViewerPose(space);
+    if (pose){
+      const t=pose.transform, w=pose.views[0]; cam.position.copy(t.position); cam.quaternion.copy(t.orientation); cam.scale.set(1,1,1);
+      cam.projectionMatrix.fromArray(w.projectionMatrix); cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert(); trackOK=!pose.emulatedPosition; trackWhy=trackOK?'':'searching';
+      if (floor) for (const h of frame.getHitTestResults(floor)){
+        const p=h.getPose(space); if (!p) continue; flat.fromArray(p.transform.matrix); const y=p.transform.position.y, below=cam.position.y-y;
+        if (flat.elements[5]>.93&&below>.9&&below<2){ floorY=floorY==null?y:lerp(floorY,y,Math.abs(y-floorY)>.25?.02:.08); break; }      // level, and as far down as pavement would be: not a bed or a table
+      }
+      tick(dt); begun();
+    } else trackOK=false;
+    r.render(sc,cam);
+  });
+  await timeout(started,15000,'the camera view did not start');
+}
+
 /* ---------- mode 1: 8th Wall, dragon stays put in the world ---------- */
-const xrReady = SIM ? null : new Promise((ok,no)=>{
+let xrWait=null;
+const loadXR8=()=>xrWait||(xrWait=new Promise((ok,no)=>{
   if (window.XR8) return ok(window.XR8);
   addEventListener('xrloaded',()=>ok(window.XR8),{once:true});
   const s=document.createElement('script'); s.async=true; s.crossOrigin='anonymous'; s.dataset.preloadChunks='slam';
   s.src='https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1.0.0/dist/xr.js';
   s.onerror=()=>no(new Error('tracking engine did not load')); document.head.append(s);
-});
-xrReady?.catch(()=>{});
+}));
+arcoreOK.then(x=>{ if (!x&&!SIM) loadXR8().catch(()=>{}); });      // only fetched on phones that need it
 const timeout=(p,ms,what)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error(what)),ms))]);
 async function runSlam(){
-  const XR8=await timeout(xrReady,20000,'tracking engine took too long to load');
+  const XR8=await timeout(loadXR8(),20000,'tracking engine took too long to load');
   await timeout(Promise.resolve(XR8.loadChunk?.('slam')),20000,'tracking engine took too long to load');
   window.THREE={...THREE};
-  mode='slam';
+  mode='slam'; engine='8th wall';
   let settle; const started=new Promise((ok,no)=>{ settle={ok,no}; });
   let last=0;
   XR8.addCameraPipelineModules([
@@ -1279,6 +1322,13 @@ listenTaps($('stage'));
 $('dbgBtn').onclick=()=>{ $('debug').hidden=!$('debug').hidden; if(SIM) $('sim').open=false; };
 $('debug').onclick=e=>{ const n=e.target.dataset.n; if(n){ compassFix+= +n; if(!SIM) store.set('compassFix',compassFix); yawAge=0; } };
 
+/* ---------- destination before you start, remembered for a few hours ---------- */
+const label=()=>{ const s=stop(); $('pickFirst').textContent=s?`Going to ${s.name}. Change?`:'Choose a destination first'; $('pickFirst').hidden=!!STOPS.length||SIM; };
+const keepDest=()=>{ const s=!STOPS.length&&!SIM&&stop(); store.set('dest',s&&!s.straight&&!arrived?JSON.stringify({name:s.name,lat:s.lat,lng:s.lng,at:Date.now()}):''); };
+try { const d=!SIM&&!STOPS.length&&JSON.parse(store.get('dest')||'null'); if (d&&Date.now()-d.at<6*36e5&&Number.isFinite(d.lat)&&Number.isFinite(d.lng)) stops=[{name:String(d.name).slice(0,60),lat:d.lat,lng:d.lng}]; } catch {}
+label();
+$('pickFirst').onclick=async()=>{ const b=$('pickFirst'); b.disabled=true; b.textContent='Finding you…'; if (!gpsAsked) watchGps(); await gpsReady(20000); b.disabled=false; label(); if (pos) openMap(); else $('err').textContent=gpsError||'No GPS yet. Try again in a moment.'; };
+
 /* ---------- go ---------- */
 if (SIM){ $('intro').textContent="You're on a computer, so this runs on a pretend street. No camera or sensors needed."; $('slam').parentElement.hidden=true; }
 const lockScreen=()=>navigator.wakeLock?.request('screen').catch(()=>{});
@@ -1291,13 +1341,22 @@ $('go').onclick=async()=>{
       await runHover();
     } else {
       if (!isSecureContext) throw new Error('Phones only allow the camera on an https link. Open the hosted version.');
-      await askMotion(); watchGps();
-      let fell='';
-      if ($('slam').checked){
+      let fell='', did=false; const locked=$('slam').checked;
+      if (locked&&canArcore){
+        // Location has to be settled first: its question can't be shown once the camera view is up
+        if (geoOK&&!gpsAsked) watchGps();
+        if (!pos&&!gpsAsked){ askMotion().catch(()=>{}); watchGps(); btn.textContent='Finding you…'; await gpsReady(12000); btn.disabled=false; btn.textContent='Start'; $('err').textContent='Location is set. Tap Start to open the camera.'; return; }
+        const motion=askMotion().catch(()=>{});                    // both of these must be asked in the same tap
+        try { const session=await askArcore(); await motion; await runArcore(session); did=true; }
+        catch(e){ console.warn('Phone AR did not start:',e); engine=''; floorY=null; camera=null; document.body.classList.remove('ar'); $('stage').hidden=false; $('tapPad').hidden=true;
+          if (arSession) return location.reload(); fell='the phone\'s own AR did not start'; }
+      } else { await askMotion(); if (!gpsAsked) watchGps(); }
+      if (did){}
+      else if (locked){
         try { await runSlam(); }
-        catch(e){ console.warn('Falling back to hover mode:',e); fell=e.message||'unknown'; try{ window.XR8?.stop(); window.XR8?.clearCameraPipelineModules(); }catch{} camera=null; await runHover(); }
+        catch(e){ console.warn('Falling back to hover mode:',e); fell=e.message||'unknown'; engine=''; try{ window.XR8?.stop(); window.XR8?.clearCameraPipelineModules(); }catch{} camera=null; await runHover(); }
       } else await runHover();
-      if (fell) setTimeout(()=>say(`Hovering today: ${fell}.`,6000),4600);
+      if (fell) setTimeout(()=>say(`Heads up: ${fell}.`,6000),4600);
     }
     lockScreen(); $('start').hidden=true; $('hud').hidden=false; dock();
     say(stop()?(stop().say||`First up: ${stop().name}`):'Hi! Where are we going?');
@@ -1307,7 +1366,7 @@ $('go').onclick=async()=>{
   }
 };
 if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,camHeading,arrived,yawOff,mode,stops}),headingOf,onOri,set:(p,h)=>{pos=p;camHeading=h;},
-  footstep, onAccel, jumps:()=>jumps, comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
+  footstep, onAccel, engine:()=>engine, floor:()=>[floorY,groundY], jumps:()=>jumps, comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
   // For test/anchor.js: a camera with no screen, so placement can be tested on its own
   at(lat,lng){ simPos={lat,lng}; pos=null; }, openReplay, startRec, grade, recFile:()=>lastFile, inFrame(){                       // true if every point of her is really on screen
     D.root.updateMatrixWorld(true); camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert(); const q=new THREE.Vector3(); let ok=true;

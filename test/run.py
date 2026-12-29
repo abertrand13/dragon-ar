@@ -16,7 +16,7 @@ def check(name, ok, detail=''):
 
 def fetch_libs():
     """The two libraries the page loads, kept locally so tests don't depend on a CDN."""
-    for pkg in set(re.findall(r'cdn\.jsdelivr\.net/npm/((?:@[\w-]+/)?[\w-]+@[\d.]+)/', HTML)):
+    for pkg in set(re.findall(r'cdn\.jsdelivr\.net/npm/((?:@[\w-]+/)?[\w-]+@[\d.]+)/', HTML)) | {'iwer@2.10.0'}:
         d = CACHE / pkg.replace('/', '__')
         if (d / 'package').exists(): continue
         d.mkdir(parents=True, exist_ok=True)
@@ -38,6 +38,12 @@ PNG = __import__('base64').b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFc
 PHONE = """const m=navigator.mediaDevices,o=m.getUserMedia.bind(m); m.getUserMedia=c=>o(c).catch(()=>o({video:true}));
 setInterval(()=>{ for(const ty of ['deviceorientation','deviceorientationabsolute']) dispatchEvent(new DeviceOrientationEvent(ty,{alpha:0,beta:65,gamma:0,absolute:ty!='deviceorientation'}));
   dispatchEvent(new DeviceMotionEvent('devicemotion',{accelerationIncludingGravity:{x:0,y:8.9,z:4.1},acceleration:{x:0,y:0,z:0},rotationRate:{alpha:0,beta:0,gamma:0},interval:16})); },16);"""
+
+ARCORE = """
+;(()=>{ const d=new IWER.XRDevice({...IWER.metaQuest3}); d.installRuntime({forceInstall:true}); d.stereoEnabled=false; let w=0,go=false,ph=0,last=performance.now(); window.__walk=v=>go=v;
+ setInterval(()=>{ const n=performance.now(),dt=(n-last)/1000; last=n; if(go){ w+=1.3*dt; ph+=12*dt; } d.position.set(0,1.42+.02*Math.sin(ph),-w); d.quaternion.set(Math.sin(-.13),0,0,Math.cos(-.13));
+  dispatchEvent(new DeviceMotionEvent('devicemotion',{accelerationIncludingGravity:{x:0,y:9.8+(go?2.6*Math.sin(ph):0),z:0}}));
+  dispatchEvent(new DeviceOrientationEvent('deviceorientationabsolute',{alpha:0,beta:75,gamma:0,absolute:true})); },16); })();"""
 
 def make_recording(drift=0.0):
     """A pretend phone recording with a known amount of tracking drift (meters per second)."""
@@ -274,6 +280,18 @@ def main():
             if st[1]: break
             g.wait_for_timeout(1000)
         check('ground tracking engine starts and she appears', st == ['slam', True], st)
+
+        # Chrome on Android has its own AR. Emulate it, walk, and stop.
+        for c in b.contexts: c.close()            # the pages above are still drawing, and slow this one to a crawl
+        g = page('real', init=(CACHE / 'iwer@2.10.0/package/build/iwer.min.js').read_text() + ARCORE, **phone)
+        g.wait_for_timeout(1000); g.click('#go'); g.wait_for_function("__t.engine()==='arcore'&&__t.state()==='sit'", timeout=60000)
+        a = g.evaluate('__t.anchorAt()'); check("uses the phone's own AR, and sits 10 feet away", 2.8 < math.dist(a, (0, 0)) < 3.4, f'{math.dist(a, (0, 0)):.2f} m')
+        g.evaluate('__walk(true)'); g.wait_for_timeout(8000); r = g.evaluate('[__t.state(),__t.D.root.position.z,__t.cam().position.z,__t.jumps()]')
+        check('leads in real meters, with no jumps', r[0] in ('lead', 'checkIn', 'glide') and 4 < r[2] - r[1] < 5.3 and r[3] == 0, f'{r[2] - r[1]:.1f} m ahead, {r[3]} jumps')
+        g.evaluate('__walk(false)')
+        try: g.wait_for_function("__t.state()==='sit'", timeout=40000); ok = True
+        except Exception: ok = False
+        check('and sits when you stop', ok, g.evaluate('__t.state()'))
 
         check('no errors on any page', not errors, '; '.join(errors[:3]))
         b.close()
