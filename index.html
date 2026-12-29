@@ -142,7 +142,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '16';                 // set by ship.sh
+const VERSION = '17';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -201,18 +201,29 @@ function onOri(e){
     camHeading=headingOf(e.alpha,e.beta,e.gamma) ?? camHeading;
   }
 }
+/* Are you walking? Three signals, any one will do: the bounce of your steps, GPS speed, or the camera moving through the world. */
+let stepsAt=[], gLow=9.8, gWas=0, gUp=false, onFootAt=-9;
+function footstep(){ stepsAt.push(clock); while (stepsAt.length>6) stepsAt.shift(); }
+function onAccel(e){
+  const a=e.accelerationIncludingGravity; if (!a||a.x==null) return;
+  const m=Math.hypot(a.x,a.y,a.z); gLow+=(m-gLow)*.04; gWas+=(m-gLow-gWas)*.35;
+  if (!gUp&&gWas>.9){ gUp=true; if (!stepsAt.length||clock-stepsAt.at(-1)>.28) footstep(); } else if (gUp&&gWas<.1) gUp=false;
+}
+const stepping=()=>stepsAt.length>2&&clock-stepsAt.at(-1)<1&&clock-stepsAt.at(-3)<2.6;
+const gpsWalk=()=>!!lastStep&&performance.now()-lastStep.t<3500&&lastStep.v>.7;
+function onFoot(){ if (camV>.5||stepping()||gpsWalk()) onFootAt=clock; return clock-onFootAt<.7; }
 async function askMotion(){
   const asks=[];
   for (const E of [window.DeviceOrientationEvent,window.DeviceMotionEvent])
     if (E && E.requestPermission) asks.push(E.requestPermission());
   const got=await Promise.all(asks);
   if (got.some(r=>r!=='granted')) throw new Error('Motion access was turned down. Close this tab, open the link again and tap Allow.');
-  addEventListener('deviceorientation',onOri);
+  addEventListener('deviceorientation',onOri); addEventListener('devicemotion',onAccel);
   addEventListener('deviceorientationabsolute',onOri);
 }
 let lastStep=null;               // how fast you're walking, from GPS
 function walkSpeed(){
-  if (replay||mode==='slam') return leading?camV:0;
+  if (replay||mode==='slam') return leading?Math.max(camV,.8):0;
   if (SIM) return down('arrowup','w')?(down('shift')?3:1.4):0;
   return mode==='hover'&&lastStep&&performance.now()-lastStep.t<4000 ? lastStep.v : 0;
 }
@@ -672,7 +683,7 @@ const v=new THREE.Vector3(), want=new THREE.Vector3(), vel=new THREE.Vector3(), 
 let anchor=null;              // the one spot on the pavement she belongs to, fixed in the AR world
 let badFor=0, camV=0, hold=false, trackOK=false, wokeAt=0;
 const camWas=new THREE.Vector3();
-window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; streetFor=0; was0=null; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
+window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; idleFor=0; stepsAt=[]; onFootAt=-9; lastStep=null; streetFor=0; was0=null; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
 /* Keeping all of her on screen. Think of her as a ball of radius R: it fits a view of half-angle a from R/sin(a) away.
    A phone held upright is narrow (about 16 degrees each side), so the width decides. */
 const MIDDLE=.5*CFG.size, WIDE=.86*CFG.size, TALL=.55*CFG.size, UI=.8;     // UI: leave room for the bars at top and bottom
@@ -706,24 +717,25 @@ function lookSpot(){
 }
 let leading=false, walkH=0;     // is she leading you right now, and which way are you walking (radians, 0 = away from the start)
 const camVec=new THREE.Vector3();
-let leadH=0, walkedFor=0;
+let leadH=0, walkedFor=0, idleFor=0;
 function placeAnchor(dt,h,flat){
-  const c=camera.position, step=Math.hypot(c.x-camWas.x,c.z-camWas.z)/dt;
-  if (step<6) camVec.lerp(ballAt.set((c.x-camWas.x)/dt,0,(c.z-camWas.z)/dt),clamp(dt*4,0,1));   // smoothed, so hand shake cancels out
+  // In poor light the engine updates in clumps, so measure over the time since it last moved rather than one frame
+  const c=camera.position, went=Math.hypot(c.x-camWas.x,c.z-camWas.z), gap=went>1e-4?idleFor+dt:0, step=gap?went/gap:0; idleFor=gap?0:idleFor+dt;
+  if (gap&&step<6) camVec.lerp(ballAt.set((c.x-camWas.x)/gap,0,(c.z-camWas.z)/gap),clamp(gap*4,0,1)); else if (idleFor>.5) camVec.multiplyScalar(Math.max(0,1-dt*4));   // smoothed, so hand shake cancels out
   camWas.copy(c); camV=camVec.length();
   if (!flat){ leading=false; return; }
   if (!anchor){ if (mode!=='slam'||trackOK||clock-wokeAt>5) anchor=lookSpot(); return; }
   const led=leading; leading=false; if (hold) return;
   // Walking? With a target she leads toward it. Without one she leads the way you're going, unless you're just walking around her.
   const tracked=mode==='slam', aimH=Math.atan2(camDir.x,-camDir.z), near=(a,b,deg)=>Math.abs(wrap((a-b)/RAD))<deg;
-  const target=h, walking=tracked?camV>.5:walkSpeed()>.5;
+  const target=h, walking=tracked?onFoot():walkSpeed()>.5;
   walkedFor=walking?walkedFor+dt:0;
   if (walking&&(target!=null||!tracked||walkedFor>.9)){        // a single step isn't a walk
-    walkH=tracked?Math.atan2(camVec.x,-camVec.z):aimH;
-    leading = h!=null || (!arrived && near(walkH,aimH,60) && near(walkH,Math.atan2(anchor.x-c.x,-(anchor.z-c.z)),75));
+    walkH=tracked&&camV>.35?Math.atan2(camVec.x,-camVec.z):aimH;
+    leading = h!=null || (!arrived && near(walkH,aimH,60) && (walkedFor>2.5 || near(walkH,Math.atan2(anchor.x-c.x,-(anchor.z-c.z)),75)));
     if (leading&&h==null) h=walkH;
   }
-  if (wrongWay(dt,target,walking)){ leading=false; badFor=0; return; }
+  if (wrongWay(dt,target,walking&&(!tracked||camV>.5))){ leading=false; badFor=0; return; }
   if (arrived&&(state==='yawn'||state==='sleep')) return;      // waiting by the door: she stays put however much you wander
   const dirNow=Math.atan2(D.root.position.x-c.x,-(D.root.position.z-c.z));
   // She lives in the world, not on the screen: tilting or turning the phone never moves her. Only where you are and where you're walking does.
@@ -738,7 +750,7 @@ function placeAnchor(dt,h,flat){
   const x=anchor.x-c.x, z=anchor.z-c.z, dist=Math.hypot(x,z), dir=Math.atan2(x,-z)/RAD;
   const side=h!=null?h:dir*RAD;                              // toward the target, or just wherever she already is from you
   // You've stopped: once she has turned to face you, she comes back to sitting distance
-  if (!arrived&&camV<.4&&(state==='turnAround'&&stateT>.8||state==='sit')&&dist>sitD+.9){ anchor.copy(spotAt(side,sitD)); badFor=0; return; }
+  if (!arrived&&!walking&&camV<.4&&(state==='turnAround'&&stateT>.8||state==='sit')&&dist>sitD+.9){ anchor.copy(spotAt(side,sitD)); badFor=0; return; }
   const lost = dist<closest()*.75||dist>CFG.leadM+1.5||(h!=null&&Math.abs(wrap(h/RAD-dir))>40);
   badFor=lost?badFor+dt:0;
   if (badFor>1.5){ anchor.copy(spotAt(side,sitD)); badFor=0; }
@@ -878,12 +890,12 @@ let glitches=0, farFor=0, lastErr='', jumps=0, was0=null;
 function rideAlong(dt){
   const c=camera.position, yaw=Math.atan2(camDir.x,-camDir.z)/RAD, w=was0; was0={x:c.x,y:c.y,z:c.z,yaw,h:camHeading};
   if (!w||mode!=='slam'||!placed||!anchor||dt<=0) return;
-  const dx=c.x-w.x, dy=c.y-w.y, dz=c.z-w.z, p=D.root.position; let moved=false;
-  if (Math.hypot(dx,dz)/dt>6&&Math.hypot(dx,dz)>.06){ for (const o of [p,anchor,camWas]){ o.x+=dx; o.z+=dz; } moved=true; }
-  if (Math.abs(dy)/dt>5&&Math.abs(dy)>.05){ groundY+=dy; world.position.y=groundY; moved=true; }
+  const dx=c.x-w.x, dy=c.y-w.y, dz=c.z-w.z, p=D.root.position, lag=idleFor+dt; let moved=false;
+  if (Math.hypot(dx,dz)/lag>6&&Math.hypot(dx,dz)>.06){ for (const o of [p,anchor,camWas]){ o.x+=dx; o.z+=dz; } moved=true; }
+  if (Math.abs(dy)/lag>5&&Math.abs(dy)>.05){ groundY+=dy; world.position.y=groundY; moved=true; }
   // A turn the phone's own sensors didn't feel
   const spun=wrap(yaw-w.yaw), felt=camHeading!=null&&w.h!=null?wrap(camHeading-w.h):spun, j=wrap(spun-felt);
-  if (Math.abs(j)>6&&Math.abs(spun)/dt>200&&Math.hypot(camDir.x,camDir.z)>.4){
+  if (Math.abs(j)>6&&Math.abs(spun)/lag>200&&Math.hypot(camDir.x,camDir.z)>.4){
     for (const o of [p,anchor]){ v.set(o.x-c.x,0,o.z-c.z).applyAxisAngle(camera.up,-j*RAD); o.x=c.x+v.x; o.z=c.z+v.z; }
     vel.applyAxisAngle(camera.up,-j*RAD); camVec.applyAxisAngle(camera.up,-j*RAD); faceYaw-=j*RAD; leadH+=j*RAD; walkH+=j*RAD; D.shift(-j*RAD); if (yawOff!=null) yawOff=wrap(yawOff-j); moved=true;
   }
@@ -980,7 +992,7 @@ function hud(d,brg,g,camYaw){
     e.textContent=rel>0?'Dragon →':'← Dragon'; e.style.left=rel>0?'auto':'12px'; e.style.right=rel>0?'12px':'auto';
   }
   if (!$('debug').hidden) $('dbgText').textContent=
-    `mode      ${mode}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s\ndoing     ${state}\nshe is    ${placed?`${Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z).toFixed(1)} m away, height ${D.root.position.y.toFixed(1)}`:'not here yet'}\nground    ${groundY.toFixed(1)}, phone ${eye().toFixed(1)} above it\nyou       ${camera.position.toArray().map(x=>x.toFixed(1)).join(' ')}\njumps     ${jumps}  glitches ${glitches}${lastErr?' '+lastErr:''}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
+    `mode      ${mode}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s${stepping()?' steps':''}${gpsWalk()?' gps':''}\ndoing     ${state}\nshe is    ${placed?`${Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z).toFixed(1)} m away, height ${D.root.position.y.toFixed(1)}`:'not here yet'}\nground    ${groundY.toFixed(1)}, phone ${eye().toFixed(1)} above it\nyou       ${camera.position.toArray().map(x=>x.toFixed(1)).join(' ')}\njumps     ${jumps}  glitches ${glitches}${lastErr?' '+lastErr:''}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
     `to target ${brg==null?'-':Math.round((brg+360)%360)}°  ${d==null?'':Math.round(d)+' m'}\ncompass   ${compassFix>0?'+':''}${compassFix}°`;
 }
 
@@ -1266,7 +1278,7 @@ $('go').onclick=async()=>{
   }
 };
 if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,camHeading,arrived,yawOff,mode,stops}),headingOf,onOri,set:(p,h)=>{pos=p;camHeading=h;},
-  jumps:()=>jumps, comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
+  footstep, onAccel, jumps:()=>jumps, comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
   // For test/anchor.js: a camera with no screen, so placement can be tested on its own
   at(lat,lng){ simPos={lat,lng}; pos=null; }, openReplay, startRec, grade, recFile:()=>lastFile, inFrame(){                       // true if every point of her is really on screen
     D.root.updateMatrixWorld(true); camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert(); const q=new THREE.Vector3(); let ok=true;
