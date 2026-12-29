@@ -142,7 +142,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '17';                 // set by ship.sh
+const VERSION = '18';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -683,7 +683,7 @@ const v=new THREE.Vector3(), want=new THREE.Vector3(), vel=new THREE.Vector3(), 
 let anchor=null;              // the one spot on the pavement she belongs to, fixed in the AR world
 let badFor=0, camV=0, hold=false, trackOK=false, wokeAt=0;
 const camWas=new THREE.Vector3();
-window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; idleFor=0; stepsAt=[]; onFootAt=-9; lastStep=null; streetFor=0; was0=null; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
+window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; aimTilt=.3; aimSide=0; idleFor=0; stepsAt=[]; onFootAt=-9; lastStep=null; streetFor=0; was0=null; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
 /* Keeping all of her on screen. Think of her as a ball of radius R: it fits a view of half-angle a from R/sin(a) away.
    A phone held upright is narrow (about 16 degrees each side), so the width decides. */
 const MIDDLE=.5*CFG.size, WIDE=.86*CFG.size, TALL=.55*CFG.size, UI=.8;     // UI: leave room for the bars at top and bottom
@@ -715,6 +715,18 @@ function lookSpot(){
   const h=Math.atan2(camDir.x,-camDir.z), d=fitDist(h,CFG.sitM);
   return new THREE.Vector3(camera.position.x+Math.sin(h)*d,0,camera.position.z-Math.cos(h)*d);
 }
+/* Staying in the picture while she leads. She keeps to the path at her usual distance as long as that's comfortably in view.
+   If your phone droops she comes closer, if it's raised she goes further out, and she edges up to 12 degrees sideways.
+   It follows a slow average of your aim with slack in the middle, so bobbing and quick glances don't move her. */
+let aimTilt=.3, aimSide=0;
+function frameUp(dt,h){
+  const tilt=Math.atan2(-camDir.y,Math.hypot(camDir.x,camDir.z)); aimTilt=lerp(aimTilt,tilt,dt*1.8);
+  const [,b]=halfAngles(), slack=b*.38, tall=Math.max(.4,eye()-MIDDLE), at=a=>a>.02?tall/Math.tan(Math.min(a,1.5)):99;
+  const want=clamp(clamp(CFG.leadM,at(aimTilt+slack),at(aimTilt-slack)),closest()*1.15,7);
+  const off=wrap((Math.atan2(camDir.x,-camDir.z)-h)/RAD), push=Math.abs(off)>70?0:Math.sign(off)*clamp(Math.abs(off)-5,0,12);
+  aimSide=lerp(aimSide,push,dt*.9);
+  return want;
+}
 let leading=false, walkH=0;     // is she leading you right now, and which way are you walking (radians, 0 = away from the start)
 const camVec=new THREE.Vector3();
 let leadH=0, walkedFor=0, idleFor=0;
@@ -738,11 +750,11 @@ function placeAnchor(dt,h,flat){
   if (wrongWay(dt,target,walking&&(!tracked||camV>.5))){ leading=false; badFor=0; return; }
   if (arrived&&(state==='yawn'||state==='sleep')) return;      // waiting by the door: she stays put however much you wander
   const dirNow=Math.atan2(D.root.position.x-c.x,-(D.root.position.z-c.z));
-  // She lives in the world, not on the screen: tilting or turning the phone never moves her. Only where you are and where you're walking does.
-  lead=lerp(lead,Math.max(CFG.leadM,closest()),dt*2);
+  // Standing still, she lives in the world and aiming the phone never moves her. While leading, she gently keeps herself in the picture.
+  if (leading) lead=lerp(lead,frameUp(dt,h),dt*1.8); else { aimSide=lerp(aimSide,0,dt); lead=lerp(lead,Math.max(CFG.leadM,closest()),dt); }
   if (leading){                                              // swing round to the new direction on an arc, starting from where she is
     if (!led) leadH=dirNow;
-    leadH+=clamp(wrap((h-leadH)/RAD)*1.8,-45,45)*RAD*dt; h=leadH;
+    leadH+=clamp(wrap((h-leadH)/RAD+aimSide)*1.8,-45,45)*RAD*dt; h=leadH;
   }
   const spotAt=(a,d)=>new THREE.Vector3(c.x+Math.sin(a)*d,0,c.z-Math.cos(a)*d), sitD=Math.max(CFG.sitM,closest());
   if (leading){ anchor.copy(spotAt(h,lead)); badFor=0; return; }
@@ -915,8 +927,8 @@ function step(dt){
   camera.updateMatrixWorld();
   if (!good(camera.matrixWorld.elements)||!good(camera.projectionMatrix.elements)||!Number.isFinite(dt)){ glitches++; return; }
   camera.getWorldDirection(camDir);
-  if (!good([...D.root.position.toArray(),...vel.toArray(),...camVec.toArray(),faceYaw,turnV,lead,leadH,camV,relWas,...(anchor?anchor.toArray():[])])||(yawOff!=null&&!Number.isFinite(yawOff))){
-    glitches++; D.heal(); vel.set(0,0,0); camVec.set(0,0,0); faceYaw=turnV=leadH=camV=relWas=0; lead=CFG.leadM; if (!Number.isFinite(yawOff??0)) yawOff=null; camWas.copy(camera.position); comeHere();
+  if (!good([...D.root.position.toArray(),...vel.toArray(),...camVec.toArray(),aimTilt,aimSide,faceYaw,turnV,lead,leadH,camV,relWas,...(anchor?anchor.toArray():[])])||(yawOff!=null&&!Number.isFinite(yawOff))){
+    glitches++; D.heal(); vel.set(0,0,0); camVec.set(0,0,0); faceYaw=turnV=leadH=camV=relWas=aimSide=0; aimTilt=.3; lead=CFG.leadM; if (!Number.isFinite(yawOff??0)) yawOff=null; camWas.copy(camera.position); comeHere();
   }
   rideAlong(dt);
   // Left behind, or tracking jumped? After a moment she flies in to join you. (Not while she's waiting at a stop.)
