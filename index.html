@@ -142,7 +142,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '15';                 // set by ship.sh
+const VERSION = '16';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -484,6 +484,7 @@ function makeDragon(){
     } };
   // For tests: the body line and feet, in the dragon's own units
   D.shape=()=>({ line:P.map(p=>p.toArray()), feet:legs.map(L=>{ L.g.updateMatrix(); return {front:L.front,side:L.side,at:L.foot.position.clone().applyMatrix4(L.g.matrix).toArray()}; }) });
+  D.shift=a=>{ for (const q of trail) q[1]+=a; };
   D.heal=()=>{ go=1; phase=fun=puff=glance=eyes2=lids=open=beat=0; stride=plump=1; D.dance=D.fire=D.spin=0; head.rotation.set(0,0,0); jaw.rotation.set(0,0,0); D.reset(); };
   D.reset=()=>{ trail.length=0; bend=glance=0; for (const k in mix) mix[k]=0; };
   D.mix=mix; D.eyesOpen=()=>eyes.visible?eyes.scale.y:0;
@@ -671,7 +672,7 @@ const v=new THREE.Vector3(), want=new THREE.Vector3(), vel=new THREE.Vector3(), 
 let anchor=null;              // the one spot on the pavement she belongs to, fixed in the AR world
 let badFor=0, camV=0, hold=false, trackOK=false, wokeAt=0;
 const camWas=new THREE.Vector3();
-window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; streetFor=0; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
+window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; streetFor=0; was0=null; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
 /* Keeping all of her on screen. Think of her as a ball of radius R: it fits a view of half-angle a from R/sin(a) away.
    A phone held upright is narrow (about 16 degrees each side), so the width decides. */
 const MIDDLE=.5*CFG.size, WIDE=.86*CFG.size, TALL=.55*CFG.size, UI=.8;     // UI: leave room for the bars at top and bottom
@@ -708,7 +709,7 @@ const camVec=new THREE.Vector3();
 let leadH=0, walkedFor=0;
 function placeAnchor(dt,h,flat){
   const c=camera.position, step=Math.hypot(c.x-camWas.x,c.z-camWas.z)/dt;
-  if (step<14) camVec.lerp(ballAt.set((c.x-camWas.x)/dt,0,(c.z-camWas.z)/dt),clamp(dt*4,0,1));   // smoothed, so hand shake cancels out
+  if (step<6) camVec.lerp(ballAt.set((c.x-camWas.x)/dt,0,(c.z-camWas.z)/dt),clamp(dt*4,0,1));   // smoothed, so hand shake cancels out
   camWas.copy(c); camV=camVec.length();
   if (!flat){ leading=false; return; }
   if (!anchor){ if (mode!=='slam'||trackOK||clock-wokeAt>5) anchor=lookSpot(); return; }
@@ -871,7 +872,23 @@ function trueUp(dt){
   streetFor+=dt; if (streetFor>1) yawOff=wrap(yawOff+miss*clamp(dt/2.5,0,1));
 }
 /* Phones sometimes hand over a garbage camera reading. Skip that frame, and if anything of hers ever stops being a number, start her afresh. */
-let glitches=0, farFor=0, lastErr='';
+let glitches=0, farFor=0, lastErr='', jumps=0, was0=null;
+/* When the engine corrects itself, the camera leaps in its world though you didn't. Nobody walks that fast, so it's a correction:
+   move her by the same amount and she stays right where you saw her. */
+function rideAlong(dt){
+  const c=camera.position, yaw=Math.atan2(camDir.x,-camDir.z)/RAD, w=was0; was0={x:c.x,y:c.y,z:c.z,yaw,h:camHeading};
+  if (!w||mode!=='slam'||!placed||!anchor||dt<=0) return;
+  const dx=c.x-w.x, dy=c.y-w.y, dz=c.z-w.z, p=D.root.position; let moved=false;
+  if (Math.hypot(dx,dz)/dt>6&&Math.hypot(dx,dz)>.06){ for (const o of [p,anchor,camWas]){ o.x+=dx; o.z+=dz; } moved=true; }
+  if (Math.abs(dy)/dt>5&&Math.abs(dy)>.05){ groundY+=dy; world.position.y=groundY; moved=true; }
+  // A turn the phone's own sensors didn't feel
+  const spun=wrap(yaw-w.yaw), felt=camHeading!=null&&w.h!=null?wrap(camHeading-w.h):spun, j=wrap(spun-felt);
+  if (Math.abs(j)>6&&Math.abs(spun)/dt>200&&Math.hypot(camDir.x,camDir.z)>.4){
+    for (const o of [p,anchor]){ v.set(o.x-c.x,0,o.z-c.z).applyAxisAngle(camera.up,-j*RAD); o.x=c.x+v.x; o.z=c.z+v.z; }
+    vel.applyAxisAngle(camera.up,-j*RAD); camVec.applyAxisAngle(camera.up,-j*RAD); faceYaw-=j*RAD; leadH+=j*RAD; walkH+=j*RAD; D.shift(-j*RAD); if (yawOff!=null) yawOff=wrap(yawOff-j); moved=true;
+  }
+  if (moved) jumps++;
+}
 const good=a=>{ for (const x of a) if (!Number.isFinite(x)) return false; return true; };
 // Brings her to where you're looking: she drops in from the sky
 function comeHere(why){
@@ -889,6 +906,7 @@ function step(dt){
   if (!good([...D.root.position.toArray(),...vel.toArray(),...camVec.toArray(),faceYaw,turnV,lead,leadH,camV,relWas,...(anchor?anchor.toArray():[])])||(yawOff!=null&&!Number.isFinite(yawOff))){
     glitches++; D.heal(); vel.set(0,0,0); camVec.set(0,0,0); faceYaw=turnV=leadH=camV=relWas=0; lead=CFG.leadM; if (!Number.isFinite(yawOff??0)) yawOff=null; camWas.copy(camera.position); comeHere();
   }
+  rideAlong(dt);
   // Left behind, or tracking jumped? After a moment she flies in to join you. (Not while she's waiting at a stop.)
   const apart=placed?Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z):0;
   keepGround(dt);
@@ -925,7 +943,7 @@ function step(dt){
   if (state==='relocate'){ const e=wrap((Math.atan2(want.x-D.root.position.x,want.z-D.root.position.z)-faceYaw)/RAD); v.multiplyScalar(clamp(Math.cos(e*RAD),.12,1)); }   // turn first, then walk
   // Leading: she matches your pace, whatever it is, and adds more to catch up when she's behind
   const pull=leading?2.4:1.6; v.multiplyScalar(pull).clampLength(0,block?5:leading?4.5:3.2); if (leading&&mode==='slam') v.add(camVec);
-  if (moving||arrived||leading){ vel.lerp(v,clamp(dt*(leading?7:4),0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
+  if (moving||arrived||leading){ vel.lerp(v,clamp(dt*(leading?5:4),0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
   D.root.position.addScaledVector(vel,dt); D.root.position.y=Math.max(0,D.root.position.y); D.speed=Math.max(Math.hypot(vel.x,vel.z),arrived?0:walkSpeed());
 
   animate(dt,guiding,Math.PI-(leading?leadH:guiding?(brg-yawOff)*RAD:walkH));
@@ -962,7 +980,7 @@ function hud(d,brg,g,camYaw){
     e.textContent=rel>0?'Dragon →':'← Dragon'; e.style.left=rel>0?'auto':'12px'; e.style.right=rel>0?'12px':'auto';
   }
   if (!$('debug').hidden) $('dbgText').textContent=
-    `mode      ${mode}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s\ndoing     ${state}\nshe is    ${placed?`${Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z).toFixed(1)} m away, height ${D.root.position.y.toFixed(1)}`:'not here yet'}\nground    ${groundY.toFixed(1)}, phone ${eye().toFixed(1)} above it\nyou       ${camera.position.toArray().map(x=>x.toFixed(1)).join(' ')}\nglitches  ${glitches}${lastErr?' '+lastErr:''}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
+    `mode      ${mode}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s\ndoing     ${state}\nshe is    ${placed?`${Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z).toFixed(1)} m away, height ${D.root.position.y.toFixed(1)}`:'not here yet'}\nground    ${groundY.toFixed(1)}, phone ${eye().toFixed(1)} above it\nyou       ${camera.position.toArray().map(x=>x.toFixed(1)).join(' ')}\njumps     ${jumps}  glitches ${glitches}${lastErr?' '+lastErr:''}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
     `to target ${brg==null?'-':Math.round((brg+360)%360)}°  ${d==null?'':Math.round(d)+' m'}\ncompass   ${compassFix>0?'+':''}${compassFix}°`;
 }
 
@@ -972,7 +990,7 @@ const marks=new THREE.Group(); marks.visible=false;
   const x=new THREE.Mesh(new THREE.RingGeometry(.1,.14,24),new THREE.MeshBasicMaterial({color:'#ff3b6b',side:THREE.DoubleSide})); x.rotation.x=-Math.PI/2; x.position.y=.012; marks.add(x); }
 function showMarks(on){ marks.visible=on; if(on&&anchor) marks.position.copy(anchor); }
 // The engine takes the main flat surface it sees at the start as the ground, which can be a bed or a table
-$('groundBtn').onclick=()=>{ if (rec) return; groundY=0; streetFor=0; yawAge=0; yawOff=null; if (mode==='slam'&&!SIM){ window.XR8.XrController.recenter(); trackOK=false; wokeAt=clock; }
+$('groundBtn').onclick=()=>{ if (rec) return; groundY=0; was0=null; streetFor=0; yawAge=0; yawOff=null; if (mode==='slam'&&!SIM){ window.XR8.XrController.recenter(); trackOK=false; wokeAt=clock; }
   anchor=null; placed=false; $('debug').hidden=true; say('Aim at the actual floor, then hold still.'); };
 $('marksBtn').onclick=()=>showMarks(!marks.visible);
 
@@ -1248,7 +1266,7 @@ $('go').onclick=async()=>{
   }
 };
 if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,camHeading,arrived,yawOff,mode,stops}),headingOf,onOri,set:(p,h)=>{pos=p;camHeading=h;},
-  comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
+  jumps:()=>jumps, comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
   // For test/anchor.js: a camera with no screen, so placement can be tested on its own
   at(lat,lng){ simPos={lat,lng}; pos=null; }, openReplay, startRec, grade, recFile:()=>lastFile, inFrame(){                       // true if every point of her is really on screen
     D.root.updateMatrixWorld(true); camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert(); const q=new THREE.Vector3(); let ok=true;
