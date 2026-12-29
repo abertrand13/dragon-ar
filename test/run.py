@@ -139,7 +139,10 @@ def main():
         m = js('jumps.js'); check("tracking corrections don't teleport her", m['worst_leap_cm'] < 80 and m['corrections'] > 5, m)
         for name, x in js('walking.js').items():
             check('knows you are walking: ' + name, x['leading_pct'] >= 95 and x['closest'] > 4 and (x['end'] == 'sit') == ('stop' in name), x)
+        for name, x in js('ahead.js').items():
+            check('straight ahead of you: ' + name, x['worst_deg_off_line'] < 8, x)
         for name, x in js('framing.js').items():
+            if name == 'aimed 15 left': check('aiming the phone sideways does not move her', x['off_path_deg'] <= 3, x); continue
             check('stays in the picture while leading: ' + name, x['in_frame'] >= (80 if 'glances' in name else 95) and x['relative_speed'] < 1.2 and x['off_path_deg'] <= 17, x)
         for name, x in js('wiggle.js').items():
             check('calm and centered: ' + name, int(x['in_frame'][:-1]) >= 90 and abs(x['off_center_deg']) < 6 and x['body_turn_deg_per_s'] < 30 and x['her_feet_m_per_s'] > .5, x)
