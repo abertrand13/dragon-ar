@@ -120,6 +120,8 @@
   <label><input type="checkbox" id="slam" checked> Lock the dragon to the pavement (turn off if it's dark or jittery)</label>
   <p id="err" role="alert"></p>
   <button id="pickFirst">Choose a destination first</button>
+  <button id="sendWalk" class="quiet" hidden>Send last walk</button>
+  <p id="walkNote" hidden><small>The walk log is kept only on this phone. It shows where you walked, so send it only to someone you trust.</small></p>
   <button class="go" id="go">Wake the dragon</button>
   <small><b id="ver"></b><br>AR tracking by the 8th Wall engine, © Niantic Spatial, Inc., used under the
     <a href="https://github.com/8thwall/engine/blob/main/LICENSE">8th Wall engine license</a> and provided without warranty.</small>
@@ -146,7 +148,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '22';                 // set by ship.sh
+const VERSION = '23';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -247,6 +249,7 @@ function watchGps(){
   gpsAsked=true;
   if (!navigator.geolocation){ gpsError='This browser has no location access'; return; }
   navigator.geolocation.watchPosition(p=>{
+    LOG.gps.push([r2(clock),+p.coords.latitude.toFixed(6),+p.coords.longitude.toFixed(6),r2(p.coords.accuracy),r2(p.coords.speed),r2(p.coords.heading)]); if (LOG.gps.length>3600) LOG.gps.splice(0,600);
     gotFix({lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy,speed:p.coords.speed});
   }, e=>{ gpsError = e.code===1 ? 'Location is blocked for this site' : 'Waiting for GPS'; },
   {enableHighAccuracy:true,maximumAge:1000,timeout:20000});
@@ -540,11 +543,11 @@ function makeRoute(pts){
 function follow(r,p){
   let best=1e9, m=r.done;
   for (let i=1;i<r.pts.length;i++){
-    if (r.at[i]<r.done-30||r.at[i-1]>r.done+90) continue;
+    if (r.at[i]<Math.max(r.done-30,r.min||0)||r.at[i-1]>r.done+90) continue;
     const a=r.pts[i-1], b=r.pts[i], L=r.at[i]-r.at[i-1], q=distM(a,p), ang=(bearing(a,p)-bearing(a,b))*RAD, u=clamp(q*Math.cos(ang),0,L), d=distM(p,pathAt(r,r.at[i-1]+u));
     if (d<best){ best=d; m=r.at[i-1]+u; }
   }
-  r.done=m; r.off=best;
+  r.done=Math.max(m,r.min||0); r.off=best;                   // a corner you've turned stays turned, even if GPS lags behind
 }
 async function directions(a,b){
   const c=new AbortController(), t=setTimeout(()=>c.abort(),9000), f=x=>x.toFixed(6);
@@ -578,7 +581,7 @@ async function routeTo(s,again){
       const mine=await yourWay(s,got,dir); s.nos=mine?0:(s.nos||0)+1; line=mine?"Okay, fine. Your way works too!":'We really do need to turn around.'; got=mine||got;
     }
     if (stop()!==s||arrived) return;
-    if (got){ s.route=got; if (pos) follow(got,pos); if (again) say(line); }
+    if (got){ s.route=got; note('route',got.pts.map(q=>[+q.lat.toFixed(6),+q.lng.toFixed(6)])); if (pos) follow(got,pos); if (again) say(line); }
     else if (!s.route&&!s.sorry){ s.sorry=true; say("I couldn't get directions, so I'll point straight there."); }
   } finally { s.asking=false; }
 }
@@ -589,8 +592,6 @@ function keepRoute(){
   follow(r,pos);
   r.lost = r.off>22+pos.acc*.4 ? r.lost+1 : 0;
   if ((r.lost>3||s.rethink)&&clock-s.asked>12){ r.lost=0; s.rethink=false; routeTo(s,true); }
-  const t=r.turns.find(t=>!t.told&&t.m-r.done<14);
-  if (t){ t.told=true; if (t.m-r.done>-20){ say(t.t>0?'Turn right here!':'Turn left here!'); takeOff(); navigator.vibrate?.(90); } }
 }
 // Which way to go and how far is left
 function guide(){
@@ -601,7 +602,7 @@ function guide(){
   return {g,d:Math.max(left,distM(pos,g)),brg:bearing(from,left>4?to:g)};
 }
 const goal=()=>{ const s=stop(); if(!s) return null; const v=(s.via||[])[via]; return v?{lat:v[0],lng:v[1],corner:true}:s; };
-function setTest(p,name,straight){ stops=[{name,lat:p.lat,lng:p.lng,straight}]; idx=via=near=0; arrived=false; say('Got it. This way!'); takeOff(); dock(); keepRoute(); }
+function setTest(p,name,straight){ corner=null; stops=[{name,lat:p.lat,lng:p.lng,straight}]; idx=via=near=0; arrived=false; say('Got it. This way!'); takeOff(); dock(); keepRoute(); }
 function checkArrival(){
   const g=goal(); if(!g||arrived||!pos) return;
   const ok=distM(pos,g)<(g.corner?CFG.viaM:CFG.arriveM) && pos.acc<50;
@@ -669,7 +670,7 @@ async function pick(p,known){
   $('mapInfo').textContent=r?`${p.name} · ${pretty(r.total)}, about ${Math.max(1,Math.round(r.total/80))} min`:`${p.name} · no walking directions, so she'd point straight there`;
 }
 $('mapGo').onclick=()=>{ const p=picked; if (!p) return; $('mapBox').hidden=true; setTimeout(()=>{ label(); keepDest(); },0);
-  setTest(p,p.name); if (p.route){ const s=stop(); s.route=makeRoute(p.route.pts); s.asked=clock; keepRoute(); } };
+  setTest(p,p.name); if (p.route){ const s=stop(); s.route=makeRoute(p.route.pts); note('route',p.route.pts.map(q=>[+q.lat.toFixed(6),+q.lng.toFixed(6)])); s.asked=clock; keepRoute(); } };
 $('mapClose').onclick=()=>{ $('mapBox').hidden=true; };
 $('mapFind').onsubmit=async e=>{
   e.preventDefault(); const q=$('mapQ').value.trim(); if (!q||!map) return; $('mapQ').blur();
@@ -685,7 +686,7 @@ $('mapFind').onsubmit=async e=>{
 
 /* ---------- speech ---------- */
 let sayUntil=0;
-function say(t,ms=4500){ $('bubble').textContent=t; $('bubble').hidden=false; sayUntil=performance.now()+ms; }
+function say(t,ms=4500){ note('say',t); $('bubble').textContent=t; $('bubble').hidden=false; sayUntil=performance.now()+ms; }
 
 /* ---------- per-frame ---------- */
 const D=makeDragon();
@@ -694,7 +695,7 @@ const v=new THREE.Vector3(), want=new THREE.Vector3(), vel=new THREE.Vector3(), 
 let anchor=null;              // the one spot on the pavement she belongs to, fixed in the AR world
 let badFor=0, camV=0, hold=false, trackOK=false, wokeAt=0;
 const camWas=new THREE.Vector3();
-window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; paceV.set(0,0,0); aimV.set(0,0,0); leanV=0; crumbs=[]; aimTilt=.3; lined=false; idleFor=0; stepsAt=[]; onFootAt=-9; lastStep=null; streetFor=0; was0=null; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
+window.__reset=()=>{ anchor=null; badFor=0; camV=0; camVec.set(0,0,0); leading=false; walkedFor=0; paceV.set(0,0,0); aimV.set(0,0,0); leanV=0; crumbs=[]; aimTilt=.3; lined=false; corner=null; idleFor=0; stepsAt=[]; onFootAt=-9; lastStep=null; streetFor=0; was0=null; block=null; wrongFor=0; chased=wake=false; turnV=0; relWas=0; stopped=0; hold=false; trackOK=true; camWas.set(0,1.45,0); };
 /* Keeping all of her on screen. Think of her as a ball of radius R: it fits a view of half-angle a from R/sin(a) away.
    A phone held upright is narrow (about 16 degrees each side), so the width decides. */
 const MIDDLE=.5*CFG.size, WIDE=.86*CFG.size, TALL=.55*CFG.size, UI=.8;     // UI: leave room for the bars at top and bottom
@@ -762,18 +763,19 @@ function placeAnchor(dt,h,flat){
     leading = h!=null || (!arrived && near(walkH,aimH,60) && (walkedFor>2.5 || near(walkH,Math.atan2(anchor.x-c.x,-(anchor.z-c.z)),75)));
     if (leading&&h==null) h=walkH;
   }
+  if (cornerStep(dt,walking,tracked)){ leading=false; badFor=0; wrongFor=0; block=null; return; }
   if (wrongWay(dt,target,walking&&(!tracked||camV>.5))){ leading=false; badFor=0; return; }
   if (arrived&&(state==='yawn'||state==='sleep')) return;      // waiting by the door: she stays put however much you wander
   // Straight ahead of your feet. The compass and GPS wander, but the tracking knows exactly which way you're walking, so as long as that's
   // roughly the way to go, she stays dead ahead. When the route bends away from it, she follows the route.
-  if (leading&&target!=null&&tracked&&trackOK&&paceV.length()>.5){
+  if (leading&&target!=null&&tracked&&trackOK&&paceV.length()>.7){
     const feet=Math.atan2(paceV.x,-paceV.z), apart=Math.abs(wrap((feet-h)/RAD)); lined=apart<(lined?45:32); if (lined) h=feet;
   } else if (!leading) lined=false;
   const dirNow=Math.atan2(D.root.position.x-c.x,-(D.root.position.z-c.z));
   // Standing still, she lives in the world and aiming the phone never moves her. While leading, she gently keeps herself in the picture.
   if (leading) lead=lerp(lead,frameUp(dt,h),dt*1.8); else { lead=lerp(lead,Math.max(CFG.leadM,closest()),dt); }
   if (leading){                                              // swing round to the new direction on an arc, starting from where she is
-    if (!led) leadH=dirNow;
+    if (!led&&dash<=0) leadH=dirNow; dash=Math.max(0,dash-dt);
     const e=wrap((h-leadH)/RAD), slackE=Math.sign(e)*Math.max(0,Math.abs(e)-2.5); leadH+=clamp(slackE*(Math.abs(e)>30?1.8:.9),-45,45)*RAD*dt; h=leadH;
   }
   const spotAt=(a,d)=>new THREE.Vector3(c.x+Math.sin(a)*d,0,c.z-Math.cos(a)*d), sitD=Math.max(CFG.sitM,closest());
@@ -802,10 +804,41 @@ function wrongWay(dt,h,walking){
   } else if (block.t>3.8||Math.hypot(p.x-c.x,p.z-c.z)<.9||h==null){ block=null; wrongFor=0; if (stop()?.route) stop().rethink=true; }      // you've had your warning, or you've walked past: see if your way works
   return !!block;
 }
+/* Corners. GPS can't say where one is to better than 30 feet or so, so she doesn't try to time the turn. She runs up to about where it should be,
+   stops, points herself down the new street and looks back at you. If you reach her and there's no corner yet, she trots on a bit.
+   What settles it is you: once you're walking the new way, she takes the lead again. */
+let corner=null, dash=0;                 // dash: seconds left of hurrying to get back in front after a turn
+function cornerStep(dt,walking,tracked){
+  const r=stop()?.route; if (!r||arrived||yawOff==null||!pos){ corner=null; return false; }
+  const c=camera.position, fast=tracked&&trackOK&&paceV.length()>.5, feet=fast?Math.atan2(paceV.x,-paceV.z):tracked?null:aimAvg();
+  if (!corner){
+    const t=r.turns.find(t=>!t.done&&t.m-r.done<11&&t.m-r.done>-12); if (!t||(tracked&&!walking)) return false;
+    let old=(bearing(pathAt(r,t.m-12),pathAt(r,t.m))-yawOff)*RAD;
+    if (feet!=null&&Math.abs(wrap((feet-old)/RAD))<45) old=feet;          // your feet know the street's direction better than the compass does
+    corner={t,old,new:old+t.t*RAD,at:null,hops:0,made:0,since:clock};
+    t.told=true; say(t.t>0?'Right at this corner!':'Left at this corner!'); navigator.vibrate?.(90);
+  }
+  const k=corner, left=k.t.m-r.done, ox=Math.sin(k.old), oz=-Math.cos(k.old);
+  const put=()=>{ const d=clamp(left,CFG.leadM,9); k.at=new THREE.Vector3(c.x+ox*d,0,c.z+oz*d); };
+  if (!k.at) put();
+  const ahead=(k.at.x-c.x)*ox+(k.at.z-c.z)*oz;                 // how far in front of you her spot is, along the old street
+  // Have you turned? You're now walking (or, without tracking, facing) more the new way than the old
+  if (feet!=null&&(walking||!tracked)&&Math.abs(wrap((feet-k.new)/RAD))<Math.abs(wrap((feet-k.old)/RAD))-10) k.made+=dt; else k.made=Math.max(0,k.made-dt);
+  if (k.made>.8||left<-10){ k.t.done=true; r.min=k.t.m+1; r.done=Math.max(r.done,k.t.m+2); corner=null; dash=3; leadH=k.new; say('This way!'); return false; }
+  if (tracked&&(ahead<2.6&&left>4||ahead<-1.5)){                // you've caught up with her and there was no corner here
+    if (k.hops++<4) put();
+    else { k.t.done=true; corner=null; say('Hmm, I think that was our turn.'); return false; }
+  }
+  // You've stopped right on top of her, say for a light: she scoots a little ahead so you can see her
+  k.still=walking?0:(k.still||0)+dt;
+  if (tracked&&k.still>.6&&Math.hypot(k.at.x-c.x,k.at.z-c.z)<1.9) k.at.set(c.x+ox*2.5,0,c.z+oz*2.5);
+  anchor.copy(k.at); return true;
+}
 let faceYaw=0, turnV=0, flying=0, flyFor=1, lap=false, nextFly=12;
 function takeOff(){
   nextFly=clock+22+Math.random()*14;
   if (flying>0||D.dance>0) return;
+  if (corner) return;
   lap=!(D.speed>.35); flyFor=flying=lap?4.6:5;
 }
 
@@ -827,6 +860,9 @@ const STATES={
   tailChase:  { walk:1, stride:1, gaze:0, pose:'chase', next:(n,t)=> n.youWalk?off(n) : n.mustMove?'relocate' : t>CHASE_FOR ? 'sit' : null },
   yawn:       { walk:0, stride:0, gaze:1, next:(n,t)=> n.youWalk?off(n) : n.mustMove?'relocate' : t>YAWN_FOR ? 'sleep' : null },
   sleep:      { walk:0, stride:0, gaze:0, pose:'nap', shut:1, next:(n,t)=> n.youWalk?off(n) : n.mustMove?'relocate' : n.wake ? 'sit' : null },
+  // At a corner: runs up to it, then stands pointing down the new street, looking back at you
+  runUp:      { walk:1, stride:1, gaze:0, next:(n,t)=> !n.corner ? off(n) : n.atCorner ? 'point' : null },
+  point:      { walk:1, stride:0, gaze:1, next:(n,t)=> !n.corner ? off(n) : n.mustMove ? 'runUp' : null },
   // You're going the wrong way: she runs in front of you, stands up and waves, then lets you by
   rushAhead:  { walk:1, stride:1, gaze:0, next:(n,t)=> !n.block ? off(n) : n.there||t>5 ? 'wave' : null },
   wave:       { walk:0, stride:1, gaze:1, pose:'stand', next:(n,t)=> n.block ? null : n.youWalk?off(n):'turnAround' },
@@ -837,11 +873,11 @@ const STATES={
   lap:        { walk:1, stride:1, gaze:0, next:(n,t)=> n.flying?null : n.youWalk?off(n):'turnAround' },
   celebrate:  { walk:1, stride:1, gaze:1, next:(n,t)=> n.dancing?null : n.atStop?'yawn' : n.facingYou?'sit':'turnAround' },     // at a stop she curls up and waits
 };
-const ANYTIME=n=> n.dancing?'celebrate' : n.flying?(n.lap?'lap':'glide') : n.block&&state!=='wave' ? 'rushAhead' : null;      // these can interrupt anything
+const ANYTIME=n=> n.dancing?'celebrate' : n.flying?(n.lap?'lap':'glide') : n.corner&&state!=='point' ? 'runUp' : n.block&&state!=='wave' ? 'rushAhead' : null;      // these can interrupt anything
 let state='flyIn', stateT=0, stopped=0, turnFrom=0, turnBy=0;
 function setState(to){
   if (to===state) return;
-  state=to; stateT=0;
+  state=to; stateT=0; note('state',to);
   if (to==='turnAround'||to==='setOff') turnFrom=faceYaw;
   if (to==='setOff') turnBy=0;
   if (to==='tailChase') chased=true; else if (!['sit','yawn','sleep','turnAround'].includes(to)) chased=false;
@@ -860,7 +896,7 @@ function animate(dt,guiding,way){
   const dist=Math.hypot(anchor.x-p.x,anchor.z-p.z);
   let rel=wrap((toCam-faceYaw)/RAD); if (Math.abs(rel)>120&&Math.sign(rel)!==Math.sign(relWas)&&relWas) rel-=Math.sign(rel)*360; relWas=rel;   // don't swap shoulders halfway
   const n={ youWalk, stopped, grounded:p.y<.04, mustMove:dist>.3, settled:dist<.12&&pace<.25, behind:Math.abs(rel)>65, facingYou:Math.abs(rel)<30, facingWay:Math.abs(wrap((way-faceYaw)/RAD))<50, up:!['sit','flyIn','yawn','sleep','wave'].includes(state),
-            flying:flying>0, lap, dancing:D.dance>0, atStop:arrived, chased, wake, calm, block:!!block, there:!!block&&block.fixed&&dist<.35 };
+            flying:flying>0, lap, dancing:D.dance>0, atStop:arrived, chased, wake, calm, corner:!!corner, atCorner:!!corner&&dist<.3, block:!!block, there:!!block&&block.fixed&&dist<.35 };
   stateT+=dt;
   if (state!=='flyIn'||n.dancing) { const now=ANYTIME(n); if (now) setState(now); }
   const to=STATES[state].next(n,stateT); if (to) setState(to);
@@ -881,10 +917,11 @@ function animate(dt,guiding,way){
     const lean=Math.hypot(gx,gz)>.3?clamp(wrap((Math.atan2(gx,gz)-way)/RAD),-35,35):0;
     leanV=lerp(leanV,Math.abs(lean)<12?0:lean,dt*2.5); steer(way+leanV*RAD,170,dt);
   }
-  else if (state==='relocate'||state==='rushAhead'){ if (dist>.25) steer(Math.atan2(want.x-p.x,want.z-p.z),200,dt); }
+  else if (state==='relocate'||state==='rushAhead'||state==='runUp'){ if (dist>.25) steer(Math.atan2(want.x-p.x,want.z-p.z),200,dt); }
   else if (state==='lap'){ if (pace>.2) steer(Math.atan2(vel.x,vel.z),300,dt); }
   else if (state==='flyIn'||state==='celebrate') steer(toCam,200,dt);
   else if (state==='wave') steer(toCam,420,dt);
+  else if (state==='point'&&corner) steer(Math.PI-corner.new,220,dt);
   else turnV=0;                                                   // sitting or looking back: only the neck moves
   D.root.rotation.y=faceYaw;
 
@@ -895,7 +932,10 @@ function animate(dt,guiding,way){
   D.yawn=state==='yawn'?smooth(.2,.9,stateT)*(1-smooth(1.7,2.3,stateT)):0;
   if (state==='tailChase'){ D.chaseAt=Math.PI*6*smooth(.1,CHASE_FOR-.5,stateT); D.ground=stateT<CHASE_FOR-.6?1:.3; } else if (D.mix.chase<.01) D.chaseAt=0;   // three times round
   if (state==='sleep'&&stateT%5<dt*1.5) say('z z z',3200);
-  D.stride=S.stride; D.gaze=S.gaze; D.rel=rel*RAD;
+  // At a corner she glances down the new street, then back at you
+  D.stride=S.stride; D.gaze=state==='point'&&stateT%4.5>3?0:S.gaze;
+  D.rel=rel*RAD;
+  if (state==='point'&&stateT>7) D.walk=0;                       // waiting for the light: she sits
   D.look = state==='sit'&&guiding&&stateT%6>4.4 ? 1.1 : 0;       // a glance down the route now and then
   $('simState').textContent=`Now: ${state}`;
 }
@@ -939,12 +979,12 @@ function rideAlong(dt){
     for (const o of [p,anchor]){ v.set(o.x-c.x,0,o.z-c.z).applyAxisAngle(camera.up,-j*RAD); o.x=c.x+v.x; o.z=c.z+v.z; }
     vel.applyAxisAngle(camera.up,-j*RAD); camVec.applyAxisAngle(camera.up,-j*RAD); paceV.applyAxisAngle(camera.up,-j*RAD); aimV.applyAxisAngle(camera.up,-j*RAD); faceYaw-=j*RAD; leadH+=j*RAD; walkH+=j*RAD; D.shift(-j*RAD); if (yawOff!=null) yawOff=wrap(yawOff-j); moved=true;
   }
-  if (moved) jumps++;
+  if (moved){ jumps++; note('jump',[r2(dx),r2(dy),r2(dz),r2(j)]); }
 }
 const good=a=>{ for (const x of a) if (!Number.isFinite(x)) return false; return true; };
 // Brings her to where you're looking: she drops in from the sky
 function comeHere(why){
-  anchor=null; placed=false; block=null; wrongFor=0; badFor=0; flying=0; farFor=0; hold=false; wake=true; vel.set(0,0,0); wokeAt=clock-9; leading=false;
+  anchor=null; placed=false; block=corner=null; wrongFor=0; badFor=0; flying=0; farFor=0; hold=false; wake=true; vel.set(0,0,0); wokeAt=clock-9; leading=false;
   if (why) say(why);
 }
 let realDt=.016;                  // how long the frame really took. Animation caps it, but speeds need the truth
@@ -963,7 +1003,7 @@ function step(dt){
   // Left behind, or tracking jumped? After a moment she flies in to join you. (Not while she's waiting at a stop.)
   const apart=placed?Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z):0;
   keepGround(dt);
-  farFor=apart>9&&!(arrived&&(state==='sleep'||state==='yawn'))?farFor+dt:0; if (farFor>1.5) comeHere('Wait for me!');
+  farFor=apart>(corner?18:9)&&!(arrived&&(state==='sleep'||state==='yawn'))?farFor+dt:0; if (farFor>1.5) comeHere('Wait for me!');
   const camYaw=Math.atan2(camDir.x,-camDir.z)/RAD, flat=Math.hypot(camDir.x,camDir.z)>.3;
 
   // Learn how the AR world is turned relative to true north: an average that settles, so compass noise fades out.
@@ -995,7 +1035,7 @@ function step(dt){
   D.rise=vel.y;
   if (state==='relocate'){ const e=wrap((Math.atan2(want.x-D.root.position.x,want.z-D.root.position.z)-faceYaw)/RAD); v.multiplyScalar(clamp(Math.cos(e*RAD),.12,1)); }   // turn first, then walk
   // Leading: she matches your pace, whatever it is, and adds more to catch up when she's behind
-  const pull=leading?2.4:1.6; v.multiplyScalar(pull).clampLength(0,block?5:leading?4.5:3.2); if (leading&&mode==='slam') v.add(paceV);
+  const pull=dash>0?3.2:leading?2.4:1.6; v.multiplyScalar(pull).clampLength(0,block||corner?5:dash>0?6:leading?4.5:3.2); if (leading&&mode==='slam') v.add(paceV);
   if (moving||arrived||leading){ vel.lerp(v,clamp(dt*(leading?3.5:4),0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
   D.root.position.addScaledVector(vel,Math.min(realDt,.2)); D.root.position.y=Math.max(0,D.root.position.y); D.speed=Math.max(Math.hypot(vel.x,vel.z),arrived?0:walkSpeed());
 
@@ -1003,6 +1043,7 @@ function step(dt){
   D.update(dt,clock);
 
   if (rec) recordFrame(dt);
+  logWalk();
   hud(d,brg,g,camYaw);
 }
 function nextTurn(g){ const r=g.route, t=r?.turns.find(t=>t.m>r.done+2); return t&&!arrived?`${t.t>0?'Right':'Left'} in ${pretty(Math.max(10,t.m-r.done))} · ${g.name}`:g.name; }
@@ -1097,10 +1138,28 @@ function stopRec(){
   $('resText').textContent=verdict(R.grade); $('result').hidden=false;
 }
 $('resClose').onclick=()=>{ $('result').hidden=true; };
-$('resShare').onclick=async()=>{
-  try { if (navigator.canShare?.({files:[lastFile]})) return await navigator.share({files:[lastFile]}); } catch(e){ if(e.name==='AbortError') return; }
-  const a=document.createElement('a'); a.href=URL.createObjectURL(lastFile); a.download=lastFile.name; a.click();
-};
+$('resShare').onclick=()=>shareFile(lastFile);
+async function shareFile(f){
+  try { if (navigator.canShare?.({files:[f]})) return await navigator.share({files:[f]}); } catch(e){ if(e.name==='AbortError') return; }
+  const a=document.createElement('a'); a.href=URL.createObjectURL(f); a.download=f.name; a.click();
+}
+
+/* ---------- walk log: what happened on the last walk, kept on this phone until you choose to send it ---------- */
+const LOG={rows:[],gps:[],notes:[],lastRow:0,lastSave:0,id:0}, r2=x=>x==null||!Number.isFinite(x)?null:Math.round(x*100)/100;
+const note=(k,v)=>{ if (!SIM&&mode) LOG.notes.push([r2(clock),k,v]); };
+function logWalk(){
+  if (SIM&&!window.__logSim||clock-LOG.lastRow<.1) return; LOG.lastRow=clock;
+  const c=camera.position, q=camera.quaternion, p=D.root.position, r=stop()?.route;
+  LOG.rows.push([clock,c.x,c.y,c.z,q.x*10,q.y*10,q.z*10,q.w*10,camHeading,yawOff,paceV.x,paceV.z,p.x,p.y,p.z,anchor?.x,anchor?.z,r?.done,r?.off,groundY].map(r2).concat([state,(trackOK?1:0)+(leading?2:0)+(lined?4:0)+(corner?8:0)+(stepping()?16:0)]));
+  if (LOG.rows.length>18000) LOG.rows.splice(0,3000);
+  if (clock-LOG.lastSave>12) saveLog();
+}
+const packLog=()=>JSON.stringify({v:1,kind:'walk',app:VERSION,mode,engine,phone:navigator.userAgent,compassFix,when:new Date().toISOString(),
+  cols:'t,x,y,z,qx10,qy10,qz10,qw10,compass,yawOff,paceX,paceZ,herX,herY,herZ,spotX,spotZ,done,off,ground,state,flags',rows:LOG.rows,gps:LOG.gps,notes:LOG.notes});
+function saveLog(){ LOG.lastSave=clock; if (LOG.rows.length<200) return; store.set('walk',packLog()); }
+addEventListener('pagehide',saveLog); document.addEventListener('visibilitychange',()=>{ if (document.hidden) saveLog(); });
+{ const old=!SIM&&store.get('walk'); if (old) try { const w=JSON.parse(old), min=Math.round(w.rows.at(-1)[0]/60); $('sendWalk').hidden=false; $('sendWalk').textContent=`Send last walk (${min<1?'under a':min} min)`;
+  $('sendWalk').onclick=()=>shareFile(new File([old],`dragon-walk-v${w.app}.txt`,{type:'text/plain'})); $('walkNote').hidden=false; } catch {} }
 
 /* ---------- replay a recording on the computer ---------- */
 let repRender=null;
@@ -1379,6 +1438,9 @@ if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,cam
   rig(m){ mode=m||'slam'; asPhone=mode==='hover'; hoverV=hoverT=0; compassFix=0; stops=[]; idx=via=0; arrived=false; placed=false; yawOff=null; yawAge=0; clock=0; flying=0; nextFly=1e9; vel.set(0,0,0); camHeading=null; pos=null;
     window.__reset?.(); D.root.position.set(0,0,0); const c=new THREE.PerspectiveCamera(60,.5,.05,100); stage(new THREE.Scene(),c); return c; },
   setGoal(m){ pos={lat:40.7,lng:-74,acc:8}; stops=[{name:'test',...project(pos,0,m)}]; },
+  corner:()=>corner&&{at:[corner.at.x,corner.at.z],hops:corner.hops,new:corner.new/RAD}, log:LOG, packLog,
+  path(ps){ __t.setGoal(1); const o={lat:40.7,lng:-74}, P=ps.map(([n,e])=>project(project(o,0,n),90,e)); stops=[{name:'test',...P.at(-1)}]; stops[0].route=makeRoute(P); stops[0].asked=clock; },
+  senseAt(h,n,e){ camHeading=wrap(h); pos={...project(project({lat:40.7,lng:-74},0,n),90,e),acc:8}; if (stop()?.route) follow(stop().route,pos); },
   street(m){ __t.setGoal(m); stops[0].route=makeRoute([pos,project(pos,0,m)]); stops[0].asked=clock; },
   sense(h,n){ camHeading=wrap(h); if(pos){ pos={...project({lat:40.7,lng:-74},0,n),acc:8}; if(stop()?.route) follow(stop().route,pos); } }};
 </script>

@@ -139,6 +139,13 @@ def main():
         m = js('jumps.js'); check("tracking corrections don't teleport her", m['worst_leap_cm'] < 80 and m['corrections'] > 5, m)
         for name, x in js('walking.js').items():
             check('knows you are walking: ' + name, x['leading_pct'] >= 95 and x['closest'] > 4 and (x['end'] == 'sit') == ('stop' in name), x)
+        for name, x in js('corner.js').items():
+            a = x['at_corner']; wild = 'GPS 12 m ahead' in name
+            check(f'corner, {name}: waits for you instead of cutting it', x['cut_corner_m'] < (3.5 if wild else 1), f"left the street by {x['cut_corner_m']} m")
+            if 'behind' not in name and not wild: check(f'corner, {name}: points down the new street as you arrive', a['state'] == 'point' and a['facing_new'] < 15, a)
+            if 'light' in name: check(f'corner, {name}: stays where you can see her', x['visible_while_waiting_pct'] >= 90, f"{x['visible_while_waiting_pct']}%")
+            if 'miss' in name: check(f'corner, {name}: lets it go, then says so', 'rushAhead' in x['states']); continue
+            check(f'corner, {name}: back in front soon after you turn', x['back_in_front_s'] is not None and x['back_in_front_s'] < (17 if 'light' in name else 5) and x['leads_new_street_pct'] >= 70, f"{x['back_in_front_s']} s, then {x['leads_new_street_pct']}%")
         for name, x in js('ahead.js').items():
             check('straight ahead of you: ' + name, x['worst_deg_off_line'] < 8, x)
         for name, x in js('framing.js').items():
@@ -245,7 +252,7 @@ def main():
         a, off = go(40, 0), go(60, 12)
         check('follows the street, even with GPS 12 m off', abs(a) < 8 and abs(off) < 12, f'heads {a:.0f} and {off:.0f} deg (street runs at 0)')
         go(90, 0); go(112, 0); said = g.inner_text('#bubble'); c = go(120, 30)
-        check('announces the turn, then follows the next street', 'right' in said and abs(c - 90) < 8, f'"{said}" then {c:.0f} deg')
+        check('announces the turn, then follows the next street', 'right' in said.lower() and abs(c - 90) < 8, f'"{said}" then {c:.0f} deg')
         n = len(g.asked); go(0, 60); [g.wait_for_timeout(1000) for _ in range(20) if len(g.asked) == n]
         check('finds a new route if you leave this one', len(g.asked) > n)
         for works in (True, False):
@@ -285,6 +292,9 @@ def main():
         check('ground tracking engine starts and she appears', st == ['slam', True], st)
 
         # Chrome on Android has its own AR. Emulate it, walk, and stop.
+        g = page(); g.click('#go'); g.wait_for_timeout(1500)
+        L = json.loads(g.evaluate("()=>{ window.__logSim=1; __t.rig(); __t.street(200); for(let i=0;i<1800;i++){ __t.cam().position.set(0,1.45,-Math.max(0,i-200)*1.3/60); __t.sense(0,Math.max(0,i-200)*1.3/60); __t.tick(1/60); } window.__logSim=0; return __t.packLog(); }"))
+        check('walk log keeps the whole walk', 250 < len(L['rows']) < 320 and len(L['rows'][0]) == len(L['cols'].split(',')) and L['kind'] == 'walk', f"{len(L['rows'])} rows, {len(json.dumps(L['rows'])) // 1024} KB for 30 s")
         for c in b.contexts: c.close()            # the pages above are still drawing, and slow this one to a crawl
         g = page('real', init=(CACHE / 'iwer@2.10.0/package/build/iwer.min.js').read_text() + ARCORE, **phone)
         g.wait_for_timeout(1000); g.click('#go'); g.wait_for_function("__t.engine()==='arcore'&&__t.state()==='sit'", timeout=60000)
