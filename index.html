@@ -151,7 +151,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '27';                 // set by ship.sh
+const VERSION = '28';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -398,10 +398,21 @@ function makeDragon(){
   const scarfTail=add(scarf,new THREE.BoxGeometry(.05,.17,.02),red,.045,-.075,.09); scarfTail.rotation.z=.2;
 
   const sparks=[], sparkGroup=new THREE.Group();
-  for (let i=0;i<60;i++){
-    const m=new THREE.Mesh(new THREE.IcosahedronGeometry(1,0),new THREE.MeshBasicMaterial({color:'#ffb02e',transparent:true}));
-    m.visible=false; m.userData={life:0,v:V()}; sparkGroup.add(m); sparks.push(m);
-  }
+  const glow=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0),new THREE.MeshBasicMaterial({transparent:true,opacity:.85}),60); glow.frustumCulled=false; glow.count=0; sparkGroup.add(glow);
+  for (let i=0;i<60;i++){ const m=new THREE.Object3D(); m.visible=false; m.userData={life:0,v:V()}; sparks.push(m); glow.setColorAt(i,new THREE.Color()); }
+  const tint=new THREE.Color();
+  /* Parts that never move against each other are welded into one mesh, colors and all. A phone draws 30 pieces much faster than 150. */
+  const weld=mat('#ffffff',{vertexColors:true}), shiny=new Set([black,white,web]);
+  const bake=(g,live=[])=>{
+    g.updateMatrix(); const sets=new Map(), gone=[], M1=new THREE.Matrix4();
+    const walk=(o,m)=>{ for (const c of o.children){ if (live.includes(c)) continue; c.updateMatrix(); const cm=m.clone().multiply(c.matrix);
+      if (c.isMesh){ const k=shiny.has(c.material)?c.material:weld; if (!sets.has(k)) sets.set(k,{p:[],n:[],c:[]}); const q=c.geometry.index?c.geometry.toNonIndexed():c.geometry.clone(); q.applyMatrix4(cm); const z=sets.get(k);
+        z.p.push(...q.attributes.position.array); z.n.push(...q.attributes.normal.array); for (let i=0;i<q.attributes.position.count;i++) z.c.push(c.material.color.r,c.material.color.g,c.material.color.b); }
+      walk(c,cm); if (o===g) gone.push(c); } };
+    walk(g,M1); g.remove(...gone);
+    for (const [k,z] of sets){ const q=new THREE.BufferGeometry(); for (const [n,a] of [['position',z.p],['normal',z.n],['color',z.c]]) q.setAttribute(n,new THREE.BufferAttribute(new Float32Array(a),3)); g.add(new THREE.Mesh(q,k)); }
+  };
+  bake(head,[jaw,eyes,closed,...whiskers.map(w=>w.w)]); bake(jaw); bake(eyes); bake(closed); bake(tail); for (const L of legs) bake(L.foot); for (const w of wings){ bake(w.inner,[w.outer]); bake(w.outer); }
   const mix={chase:0,nap:0,stand:0,ribbon:0,worm:0}, LEGYAW=(i)=>Math.atan2(T[i].x,T[i].z);
   const trail=[], late=[], was=P.map(()=>V()), LAG=.8, NECK=.62; let bend=0, stride=1, glance=0, eyes2=0, lids=0;
   let groove=0, sprinkle=0; const hold=V();
@@ -526,11 +537,13 @@ function makeDragon(){
           s.userData.v.copy(dir).multiplyScalar((1.1+Math.random()*.5)*Z);
         }
       }
+      let lit=0;
       for (const s of sparks) if (s.visible){
         const u=s.userData; u.life-=dt*1.7; if (u.life<=0){ s.visible=false; continue; }
-        s.position.addScaledVector(u.v,dt); s.scale.setScalar((.018+(1-u.life)*.06)*Z);
-        s.material.color.lerpColors(cool,hot,u.life); s.material.opacity=Math.min(1,u.life*1.6);
+        s.position.addScaledVector(u.v,dt); s.scale.setScalar((.018+(1-u.life)*.06)*Math.min(1,u.life*3)*Z);
+        s.updateMatrix(); glow.setMatrixAt(lit,s.matrix); glow.setColorAt(lit++,tint.lerpColors(cool,hot,u.life));
       }
+      glow.count=lit; glow.visible=lit>0; if (lit){ glow.instanceMatrix.needsUpdate=true; glow.instanceColor.needsUpdate=true; }
     } };
   // For tests: the body line and feet, in the dragon's own units
   D.shape=()=>({ line:P.map(p=>p.toArray()), feet:legs.map(L=>{ L.g.updateMatrix(); return {front:L.front,side:L.side,at:L.foot.position.clone().applyMatrix4(L.g.matrix).toArray()}; }) });
@@ -724,7 +737,7 @@ $('mapFind').onsubmit=async e=>{
 
 /* ---------- speech ---------- */
 let sayUntil=0;
-function say(t,ms=4500){ note('say',t); $('bubble').textContent=t; $('bubble').hidden=false; sayUntil=performance.now()+ms; }
+function say(t,ms=4500){ note('say',t); $('bubble').textContent=t; $('bubble').hidden=false; bubW=0; sayUntil=performance.now()+ms; }
 
 /* ---------- per-frame ---------- */
 const D=makeDragon();
@@ -1016,7 +1029,7 @@ function animate(dt,guiding,way){
   D.rel=rel*RAD;
   if (state==='atDoor'&&stateT>7) D.walk=0;                       // waiting for the light: she sits
   D.look = state==='sit'&&guiding&&stateT%6>4.4 ? 1.1 : 0;       // a glance down the route now and then
-  $('simState').textContent=`Now: ${state}`;
+  if (SIM) show('simState','text',`Now: ${state}`);
 }
 
 function stage(s,c){
@@ -1126,34 +1139,38 @@ function step(dt){
   hud(d,brg,g,camYaw);
 }
 function nextTurn(g){ const r=g.route, t=r?.turns.find(t=>t.m>r.done+2); return t&&!arrived?`${t.t>0?'Right':'Left'} in ${pretty(Math.max(10,t.m-r.done))} · ${g.name}`:g.name; }
+// Touching the page makes the phone lay out and repaint the whole overlay, so only do it when something is different
+const shown=new Map();
+function show(id,k,val){ const q=id+k; if (shown.get(q)===val) return; shown.set(q,val); if (k==='text') $(id).textContent=val; else if (k==='hidden') $(id).hidden=val; else $(id).style[k]=val; }
+let bubW=0, bubH=0, dbgAt=-9;
 function hud(d,brg,g,camYaw){
-  $('dist').textContent = arrived?"You're here":d!=null?pretty(d):gpsError||(pos?'Pick a spot':'Finding you…');
-  $('sub').textContent = !anchor?'Aim at the ground and move the phone a little':
+  show('dist','text',arrived?"You're here":d!=null?pretty(d):gpsError||(pos?'Pick a spot':'Finding you…'));
+  show('sub','text',!anchor?'Aim at the ground and move the phone a little':
     !arrived&&camHeading==null?'Tip the phone back, like reading a map':
-    g?(g.corner?`Corner on the way to ${stop().name}`:nextTurn(g)):(pos?`GPS good to about ${pretty(pos.acc)}`:'');
-  $('needle').style.transform = brg!=null&&yawOff!=null&&!arrived?`rotate(${wrap(brg-yawOff-camYaw)}deg)`:'';
-  $('needle').style.opacity = brg!=null&&yawOff!=null&&!arrived?1:.25;
+    g?(g.corner?`Corner on the way to ${stop().name}`:nextTurn(g)):(pos?`GPS good to about ${pretty(pos.acc)}`:''));
+  const aims=brg!=null&&yawOff!=null&&!arrived;
+  show('needle','transform',aims?`rotate(${Math.round(wrap(brg-yawOff-camYaw)/2)*2}deg)`:''); show('needle','opacity',aims?'1':'.25');
 
   // Speech bubble above the head, or a nudge if the dragon is out of frame
-  if (!anchor){ $('edge').hidden=true; return; }
+  if (!anchor){ show('edge','hidden',true); return; }
   D.head.getWorldPosition(v); v.y+=.32*CFG.size;
   const behind=v.clone().sub(camera.position).dot(camDir)<0; v.project(camera);
-  const seen=!behind&&Math.abs(v.x)<1.05&&Math.abs(v.y)<1.05, b=$('bubble'), e=$('edge');
-  if (performance.now()>sayUntil) b.hidden=true;
+  const seen=!behind&&Math.abs(v.x)<1.05&&Math.abs(v.y)<1.05, b=$('bubble');
+  if (performance.now()>sayUntil&&!b.hidden) b.hidden=true;
   if (!b.hidden){
-    const w=b.offsetWidth,h=b.offsetHeight;
+    if (!bubW){ bubW=b.offsetWidth; bubH=b.offsetHeight; } const w=bubW, h=bubH, px=n=>Math.round(n/3)*3;
     const x=seen?(v.x*.5+.5)*innerWidth:innerWidth/2, y=seen?(-v.y*.5+.5)*innerHeight:innerHeight*.35;
-    b.style.transform=`translate(${clamp(x-w/2,12,innerWidth-w-12)}px,${clamp(y-h,96,innerHeight-h-110)}px)`;
+    show('bubble','transform',`translate3d(${px(clamp(x-w/2,12,innerWidth-w-12))}px,${px(clamp(y-h,96,innerHeight-h-110))}px,0)`);
   }
   const pass=flying>0&&lap&&!behind;          // mid-lap she's only out of frame for a moment
-  e.hidden=seen||pass;
-  if (pass){} else if (!seen&&!behind&&Math.abs(v.x)<1.05){ e.textContent=v.y<0?'Look down ↓':'Look up ↑'; e.style.left='50%'; e.style.right='auto'; e.style.transform='translateX(-50%)'; }
-  else if (!seen){ e.style.transform='';
+  show('edge','hidden',seen||pass);
+  if (pass){} else if (!seen&&!behind&&Math.abs(v.x)<1.05){ show('edge','text',v.y<0?'Look down ↓':'Look up ↑'); show('edge','left','50%'); show('edge','right','auto'); show('edge','transform','translateX(-50%)'); }
+  else if (!seen){ show('edge','transform','');
     const rel=wrap(Math.atan2(D.root.position.x-camera.position.x,-(D.root.position.z-camera.position.z))/RAD-camYaw);
-    e.textContent=rel>0?'Dragon →':'← Dragon'; e.style.left=rel>0?'auto':'12px'; e.style.right=rel>0?'12px':'auto';
+    show('edge','text',rel>0?'Dragon →':'← Dragon'); show('edge','left',rel>0?'auto':'12px'); show('edge','right',rel>0?'12px':'auto');
   }
-  if (!$('debug').hidden) $('dbgText').textContent=
-    `mode      ${mode}${engine?' '+engine:''}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s${stepping()?' steps':''}${gpsWalk()?' gps':''}\ndoing     ${state}\nshe is    ${placed?`${Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z).toFixed(1)} m away, height ${D.root.position.y.toFixed(1)}`:'not here yet'}\nground    ${groundY.toFixed(1)}, phone ${eye().toFixed(1)} above it\nyou       ${camera.position.toArray().map(x=>x.toFixed(1)).join(' ')}\njumps     ${jumps}  glitches ${glitches}${lastErr?' '+lastErr:''}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
+  if (!$('debug').hidden&&Math.abs(clock-dbgAt)>.5&&(dbgAt=clock,true)) $('dbgText').textContent=
+    `frames    ${FPS.text}\nmode      ${mode}${engine?' '+engine:''}${mode==='slam'?(trackOK?' (tracking)':` (limited ${trackWhy})`):' (no ground tracking)'}\nmoving    ${camV.toFixed(1)} m/s${stepping()?' steps':''}${gpsWalk()?' gps':''}\ndoing     ${state}\nshe is    ${placed?`${Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z).toFixed(1)} m away, height ${D.root.position.y.toFixed(1)}`:'not here yet'}\nground    ${groundY.toFixed(1)}, phone ${eye().toFixed(1)} above it\nyou       ${camera.position.toArray().map(x=>x.toFixed(1)).join(' ')}\njumps     ${jumps}  glitches ${glitches}${lastErr?' '+lastErr:''}\nGPS       ${pos?`±${Math.round(pos.acc)} m`:gpsError||'none'}\nfacing    ${camHeading==null?'?':Math.round((camHeading+compassFix+360)%360)}°\n`+
     `to target ${brg==null?'-':Math.round((brg+360)%360)}°  ${d==null?'':Math.round(d)+' m'}\ncompass   ${compassFix>0?'+':''}${compassFix}°`;
 }
 
@@ -1165,7 +1182,7 @@ function showMarks(on){ marks.visible=on; if(on&&anchor) marks.position.copy(anc
 // The engine takes the main flat surface it sees at the start as the ground, which can be a bed or a table
 $('groundBtn').onclick=()=>{ if (rec) return; groundY=0; was0=null; streetFor=0; yawAge=0; yawOff=null; floorY=null; if (engine==='8th wall'){ window.XR8.XrController.recenter(); trackOK=false; wokeAt=clock; }
   anchor=null; placed=false; $('debug').hidden=true; say('Aim at the actual floor, then hold still.'); };
-let danceN=0; $('danceBtn').onclick=()=>{ if (D.dance<=0&&!rec){ $('debug').hidden=true; party(DANCES[danceN++%3]); } };
+let danceN=0; $('danceBtn').onclick=()=>{ if (D.dance<=0&&!rec){ party(DANCES[danceN++%3]); } };
 $('marksBtn').onclick=()=>showMarks(!marks.visible);
 
 /* ---------- recorder: a short scripted test on the phone ---------- */
@@ -1226,13 +1243,21 @@ async function shareFile(f){
 
 /* ---------- walk log: what happened on the last walk, kept on this phone until you choose to send it ---------- */
 const LOG={rows:[],gps:[],notes:[],lastRow:0,lastSave:0,id:0}, r2=x=>x==null||!Number.isFinite(x)?null:Math.round(x*100)/100;
+// How smoothly it's running: frames a second, the longest gap, and how long our own work and drawing take
+const FPS={n:0,t0:0,last:0,gap:0,work:0,draw:0,text:'measuring…'};
+function timed(now,work,draw){
+  if (FPS.last) FPS.gap=Math.max(FPS.gap,now-FPS.last); FPS.last=now; FPS.n++; FPS.work+=work; FPS.draw+=draw; if (!FPS.t0) FPS.t0=now;
+  if (now-FPS.t0<2000) return;
+  const f=[FPS.n*1000/(now-FPS.t0),FPS.gap,FPS.work/FPS.n,FPS.draw/FPS.n].map(x=>Math.round(x*10)/10); FPS.text=`${f[0]}/s, worst gap ${Math.round(f[1])} ms (hers ${f[2]}, drawing ${f[3]})`;
+  note('fps',f); FPS.n=FPS.gap=FPS.work=FPS.draw=0; FPS.t0=now;
+}
 const note=(k,v)=>{ if (!SIM&&mode) LOG.notes.push([r2(clock),k,v]); };
 function logWalk(){
   if (SIM&&!window.__logSim||clock-LOG.lastRow<.1) return; LOG.lastRow=clock;
   const c=camera.position, q=camera.quaternion, p=D.root.position, r=stop()?.route;
   LOG.rows.push([clock,c.x,c.y,c.z,q.x*10,q.y*10,q.z*10,q.w*10,camHeading,yawOff,paceV.x,paceV.z,p.x,p.y,p.z,anchor?.x,anchor?.z,r?.done,r?.off,groundY].map(r2).concat([state,(trackOK?1:0)+(leading?2:0)+(lined?4:0)+(corner?8:0)+(stepping()?16:0)]));
   if (LOG.rows.length>18000) LOG.rows.splice(0,3000);
-  if (clock-LOG.lastSave>12) saveLog();
+  if (clock-LOG.lastSave>25&&D.dance<=0) saveLog();
 }
 const packLog=()=>JSON.stringify({v:1,kind:'walk',app:VERSION,mode,engine,phone:navigator.userAgent,compassFix,when:new Date().toISOString(),
   cols:'t,x,y,z,qx10,qy10,qz10,qw10,compass,yawOff,paceX,paceZ,herX,herY,herZ,spotX,spotZ,done,off,ground,state,flags',rows:LOG.rows,gps:LOG.gps,notes:LOG.notes});
@@ -1291,7 +1316,7 @@ async function runArcore(session){
       }
       tick(dt); begun();
     } else trackOK=false;
-    r.render(sc,cam);
+    const n2=performance.now(); r.render(sc,cam); timed(n,n2-n,performance.now()-n2);
   });
   await timeout(started,15000,'the camera view did not start');
 }

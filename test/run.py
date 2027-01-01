@@ -157,6 +157,9 @@ def main():
             if 'light' in name: check(f'corner, {name}: stays where you can see her', x['visible_while_waiting_pct'] >= 90, f"{x['visible_while_waiting_pct']}%")
             if 'miss' in name: check(f'corner, {name}: lets it go, then says so', 'rushAhead' in x['states']); continue
             check(f'corner, {name}: back in front soon after you turn', x['back_in_front_s'] is not None and x['back_in_front_s'] < (17 if 'light' in name else 5) and x['leads_new_street_pct'] >= 70, f"{x['back_in_front_s']} s, then {x['leads_new_street_pct']}%")
+        for name, x in js('side.js').items(): check(f'{name}: she stays in front of you, never at your side', x['worst_deg'] <= 16 and x['closest_ahead'] > 4 and x['after_stop_deg'] <= 16, x)
+        for name, x in js('fps.js').items(): check(f'{name}: takes as long as it should, in the picture', 7.7 <= x['seconds'] <= 8.4 and x['frame'] >= 95, x)
+        check('light enough for a phone: few separate pieces', g.evaluate("()=>{let n=0;__t.D.root.traverse(o=>{if(o.isMesh)n++});return n}") <= 45)
         for name, x in js('door.js').items():
             if 'past the door' in name: check('door, walk straight past: no dance, then calls you back', not x['danced'] and 'wave' in x['states'], x['states'][-60:]); continue
             if 'street over' in name: check('door, one street over: she is not fooled', not x['danced'] and x['excited_m'] is None); continue

@@ -1,0 +1,2 @@
+// On a slow phone she drops frames, not time
+() => { const o={}; for (const f of [60,15,8]) { const cam=__t.rig(); cam.position.set(0,1.45,0); cam.rotation.set(-.38,0,0); for(let i=0;i<5*f;i++){__t.sense(0,0);__t.tick(1/f);} __t.party('boogie'); let n=0,ok=0; while(__t.D.dance>0&&n<2000){n++;__t.sense(0,0);__t.tick(1/f); ok+=__t.inFrame();} o['dance at '+f+' fps']={seconds:+(n/f).toFixed(1),frame:Math.round(100*ok/n)}; } return o; }
