@@ -139,6 +139,7 @@ const STOPS = [
 ];
 const CFG = {
   arriveM: 25,          // this far from the door, along the way there, she gets excited
+  cornerM: 24.4,        // 80 feet from a turn, she runs to the corner and waits there
   doorM: 11,            // this far from it, she runs ahead and waits for you
   leadM: 4.6,           // how far ahead she walks when leading: 15 feet
   sitM: 3.05,           // how far away she sits: 10 feet
@@ -150,7 +151,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '26';                 // set by ship.sh
+const VERSION = '27';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -854,14 +855,15 @@ function cornerStep(dt,walking,tracked){
   const r=stop()?.route; if (!r||arrived||yawOff==null||!pos){ corner=null; return false; }
   const c=camera.position, fast=tracked&&trackOK&&paceV.length()>.5, feet=fast?Math.atan2(paceV.x,-paceV.z):tracked?null:aimAvg();
   if (!corner){
-    const t=r.turns.find(t=>!t.done&&t.m-r.done<16&&t.m-r.done>-12); if (!t||(tracked&&!walking)) return false;
+    const t=r.turns.find(t=>!t.done&&t.m-r.done<CFG.cornerM&&t.m-r.done>-12); if (!t||(tracked&&!walking)) return false;
     let old=(bearing(pathAt(r,t.m-12),pathAt(r,t.m))-yawOff)*RAD;
     if (feet!=null&&Math.abs(wrap((feet-old)/RAD))<45) old=feet;          // your feet know the street's direction better than the compass does
     corner={t,old,new:old+t.t*RAD,at:null,hops:0,made:0,since:clock};
+    if (t.m-r.done>13) say(t.t>0?'Right turn coming up!':'Left turn coming up!');
   }
   const k=corner, left=k.t.m-r.done, ox=Math.sin(k.old), oz=-Math.cos(k.old);
   if (!k.t.told&&left<11){ k.t.told=true; say(k.t.t>0?'Right at this corner!':'Left at this corner!'); navigator.vibrate?.(90); }
-  const put=()=>{ const d=clamp(left+3,6,12); k.at=new THREE.Vector3(c.x+ox*d,0,c.z+oz*d); };
+  const put=()=>{ const d=clamp(left+3,6,CFG.cornerM+3); k.at=new THREE.Vector3(c.x+ox*d,0,c.z+oz*d); };
   if (!k.at) put();
   const ahead=(k.at.x-c.x)*ox+(k.at.z-c.z)*oz;                 // how far in front of you her spot is, along the old street
   // Have you turned? You're now walking (or, without tracking, facing) more the new way than the old
@@ -873,7 +875,7 @@ function cornerStep(dt,walking,tracked){
   }
   // You've stopped right on top of her, say for a light: she scoots a little ahead so you can see her
   k.still=walking?0:(k.still||0)+dt;
-  if (tracked&&k.still>.6&&Math.hypot(k.at.x-c.x,k.at.z-c.z)<3) k.at.set(c.x+ox*4,0,c.z+oz*4);
+  if (tracked&&k.still>.6&&Math.hypot(k.at.x-c.x,k.at.z-c.z)<4) k.at.set(c.x+ox*4.6,0,c.z+oz*4.6);
   anchor.copy(k.at); return true;
 }
 /* The door. Close by, she gets excited but keeps leading. Then she runs ahead to about where it is, turns round and waits. GPS can't say exactly
@@ -1069,7 +1071,7 @@ function tick(dt){
   try { step(dt); } catch(e){ lastErr=String(e&&e.message||e).slice(0,80); console.error(e); D.heal(); comeHere(); }
 }
 function step(dt){
-  realDt=Math.min(dt,.5); dt=Math.min(dt,.05); clock+=dt;
+  realDt=Math.min(dt,.5); dt=Math.min(dt,.2); clock+=dt;      // slow phones drop frames, not time
   camera.updateMatrixWorld();
   if (!good(camera.matrixWorld.elements)||!good(camera.projectionMatrix.elements)||!Number.isFinite(dt)){ glitches++; return; }
   camera.getWorldDirection(camDir);
@@ -1080,7 +1082,7 @@ function step(dt){
   // Left behind, or tracking jumped? After a moment she flies in to join you. (Not while she's waiting at a stop.)
   const apart=placed?Math.hypot(D.root.position.x-camera.position.x,D.root.position.z-camera.position.z):0;
   keepGround(dt);
-  farFor=apart>(corner||door?.at?18:9)&&!(arrived&&(state==='sleep'||state==='yawn'))?farFor+dt:0; if (farFor>1.5) comeHere('Wait for me!');
+  farFor=apart>(corner?34:door?.at?18:9)&&!(arrived&&(state==='sleep'||state==='yawn'))?farFor+dt:0; if (farFor>1.5) comeHere('Wait for me!');
   const camYaw=Math.atan2(camDir.x,-camDir.z)/RAD, flat=Math.hypot(camDir.x,camDir.z)>.3;
 
   // Learn how the AR world is turned relative to true north: an average that settles, so compass noise fades out.
@@ -1112,7 +1114,7 @@ function step(dt){
   D.rise=vel.y;
   if (state==='relocate'){ const e=wrap((Math.atan2(want.x-D.root.position.x,want.z-D.root.position.z)-faceYaw)/RAD); v.multiplyScalar(clamp(Math.cos(e*RAD),.12,1)); }   // turn first, then walk
   // Leading: she matches your pace, whatever it is, and adds more to catch up when she's behind
-  const pull=dash>0?3.2:leading?2.4:1.6; v.multiplyScalar(pull).clampLength(0,block||corner||door?.at?5:dash>0?6:leading?4.5:3.2); if (leading&&mode==='slam') v.add(paceV);
+  const pull=dash>0?3.2:leading?2.4:1.6; v.multiplyScalar(pull).clampLength(0,corner?6.5:block||door?.at?5:dash>0?6:leading?4.5:3.2); if (leading&&mode==='slam') v.add(paceV);
   if (moving||arrived||leading){ vel.lerp(v,clamp(dt*(leading?3.5:4),0,1)); } else vel.multiplyScalar(Math.max(0,1-dt*4));
   D.root.position.addScaledVector(vel,Math.min(realDt,.2)); D.root.position.y=Math.max(0,D.root.position.y); D.speed=Math.max(Math.hypot(vel.x,vel.z),arrived?0:walkSpeed());
 
@@ -1514,7 +1516,7 @@ if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,cam
     D.root.traverse(o=>{ if(!ok||!o.isMesh||o.isInstancedMesh||o.renderOrder<0) return; const p=o.geometry.attributes.position; for(let i=0;i<p.count;i+=3){ q.fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld).project(camera); if(Math.abs(q.x)>1||Math.abs(q.y)>1){ ok=false; return; } } });
     return ok; }, closest:()=>closest(),
   anchorAt:()=>anchor&&[anchor.x,anchor.z],
-  rig(m){ mode=m||'slam'; asPhone=mode==='hover'; hoverV=hoverT=0; compassFix=0; stops=[]; idx=via=0; arrived=false; corner=door=block=front=null; near=0; D.dance=D.fire=0; placed=false; yawOff=null; yawAge=0; clock=0; flying=0; nextFly=1e9; vel.set(0,0,0); camHeading=null; pos=null;
+  rig(m){ mode=m||'slam'; asPhone=mode==='hover'; hoverV=hoverT=0; compassFix=0; stops=[]; idx=via=0; arrived=false; corner=door=block=front=null; onFootAt=-9; stepsAt.length=0; near=0; D.dance=D.fire=0; placed=false; yawOff=null; yawAge=0; clock=0; flying=0; nextFly=1e9; vel.set(0,0,0); camHeading=null; pos=null;
     window.__reset?.(); D.root.position.set(0,0,0); const c=new THREE.PerspectiveCamera(60,.5,.05,100); stage(new THREE.Scene(),c); return c; },
   setGoal(m){ pos={lat:40.7,lng:-74,acc:8}; stops=[{name:'test',...project(pos,0,m)}]; },
   doorAt:()=>door&&{...door,left:toDoorM()}, corner:()=>corner&&{at:[corner.at.x,corner.at.z],hops:corner.hops,new:corner.new/RAD}, log:LOG, packLog,
