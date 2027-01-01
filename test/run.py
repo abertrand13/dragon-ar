@@ -128,6 +128,17 @@ def main():
         w = m['wrong way']; check('wrong way: stands up and waves in front of you, more than once', w['waves'] >= 2 and w['tall'] > .5 and w['eyesOnYou'] > 90 and w['onScreen'] > 90, f"{w['waves']} waves, {w['tall']} m tall, eyes on you {w['eyesOnYou']}%, on screen {w['onScreen']}%")
         check('sideways is not the wrong way', m['sideways']['waves'] == 0)
 
+        print('Arrival dances')
+        m = g.evaluate((ROOT / 'test' / 'dances.js').read_text()); K = m['kinds']
+        for k, x in K.items():
+            check(k + ': stays on screen and off the pavement', x['in'] == x['n'] and x['low'] > .02 and not x['bad'], f"{x['in']} of {x['n']} looks, lowest {x['low']:.2f}")
+            check(k + ': then sits back down', 4.5 < x['secs'] < 9 and x['after'] == 'sit', f"{x['secs']:.1f} s, then {x['after']}")
+        x = K['boogie']; check('boogie: arms go up, one at a time', x['armUp'] > .05 and x['armGap'] > .15, f"hand {x['armUp']:.2f} above the shoulder, {x['armGap']:.2f} apart")
+        x = K['ribbon']; check('ribbon: whole body in the air, sweeping wide', x['up'] > .3 and x['side'] > 1, f"{x['up']:.2f} up, {x['side']:.2f} wide")
+        x = K['worm']; check('worm: a hump rolls along her, ends standing with arms up', x['hump'] > .45 and x['last'] == 'stand' and x['armUp'] > .05, f"hump {x['hump']:.2f}")
+        check('a different dance at each arrival', len(set(m['order'][:3])) == 3 and m['order'][3] == m['order'][0], m['order'])
+        check('after dancing at a stop she curls up asleep', m['end'] == 'sleep', m['end'])
+
         print("Can't lose her")
         for name, x in g.evaluate((ROOT / 'test' / 'lost.js').read_text()).items():
             check(name + ': she is with you afterwards', x['near_pct'] >= 85 and not x['err'], x)
@@ -237,7 +248,7 @@ def main():
         check('waits asleep by the door while you wander', g.evaluate('__t.state()') == 'sleep' and math.dist(a, g.evaluate('__t.anchorAt()')) < .01, g.evaluate('__t.state()'))
         g.click('text=Next stop'); g.wait_for_timeout(1500); check('wakes up for the next stop', g.evaluate('__t.state()') != 'sleep', g.evaluate('__t.state()'))
         check('moves on to stop two', g.inner_text('#sub').endswith('Two'), g.inner_text('#sub'))
-        put(400); g.click('text=Finish'); g.wait_for_timeout(300); check('finishes the tour', 'whole tour' in g.inner_text('#bubble'))
+        put(400); check('the last stop gets the big corkscrew', g.evaluate('__t.D.kind') == 'corkscrew', g.evaluate('__t.D.kind')); g.click('text=Finish'); g.wait_for_timeout(300); check('finishes the tour', 'whole tour' in g.inner_text('#bubble'))
 
         print('Map and walking routes')
         g = page(); g.click('#go'); settle_on = lambda: g.wait_for_function("__t.state()==='sit'"); settle_on()

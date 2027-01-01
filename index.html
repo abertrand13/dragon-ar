@@ -81,7 +81,7 @@
     <div id="where"><b id="dist">Finding you…</b><span id="sub"></span></div>
     <button id="dbgBtn" class="quiet" aria-label="Show debug numbers">⚙︎</button>
   </div>
-  <div id="debug" hidden><span id="dbgText"></span><br><button data-n="-5">compass −5°</button><button data-n="5">compass +5°</button><br><button id="marksBtn">Ground marks</button><button id="groundBtn">Find the ground again</button><button id="recBtn">Record a test</button></div>
+  <div id="debug" hidden><span id="dbgText"></span><br><button data-n="-5">compass −5°</button><button data-n="5">compass +5°</button><br><button id="marksBtn">Ground marks</button><button id="groundBtn">Find the ground again</button><button id="danceBtn">Dance!</button><button id="recBtn">Record a test</button></div>
   <div id="bubble" hidden></div>
   <div id="edge" hidden></div>
   <div id="dock"></div>
@@ -95,6 +95,7 @@
   <p id="simState"></p>
   <button id="simJump">Jump close to the target</button>
   <button id="simNap">Bore her</button>
+  <p>Dances: <button data-dance="boogie">Boogie</button> <button data-dance="ribbon">Ribbon</button> <button data-dance="worm">Worm</button></p>
   <button id="simFly">Make her fly</button>
   <p id="repOpen"><label>Replay a phone test<input type="file" id="repFile" accept=".txt,.json,text/plain" style="width:100%"></label></p>
   <div id="repBar" hidden><button id="repPlay">Pause</button>
@@ -148,7 +149,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '23';                 // set by ship.sh
+const VERSION = '24';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -318,9 +319,22 @@ function makeDragon(){
   }
   // Up on her hind legs, tail behind for balance. Points are [height, forward].
   const tall=new THREE.CatmullRomCurve3([[1.12,.1],[1.0,.03],[.82,-.02],[.6,-.03],[.4,-.08],[.22,-.12],[.11,-.26],[.08,-.5],[.08,-.75],[.16,-.98]].map(([y,z])=>V(0,y,z)),false,'centripetal').getSpacedPoints(100);
-  function stand(o,s,t){
+  /* Arrival dances. Each runs on the same beat, two a second. b = beats since it began. */
+  const BEATS=2, swayAt=b=>Math.sin(Math.PI*b);
+  function ribbon(o,s,b){                                // the dragon dance: her body streams after her head round a big sideways figure eight
+    const a=b*1.5-s*3.9; o.set(Math.sin(a)*.6, .74+.3*Math.sin(2*a), Math.cos(a)*.2);
+  }
+  function worm(o,s,b){                                  // on her belly, a hump rolling from chest to tail on every beat and a half
+    const d=(s-.5)*1.65, hump=Math.max(0,Math.sin(s*6.6-b*Math.PI*.75)), ends=smooth(.02,.16,s)*(1-smooth(.86,1,s));
+    o.set(d*bx, .125+.44*Math.pow(hump,1.4)*ends+(.2+.1*Math.sin(b*Math.PI*.75+.6))*(1-smooth(0,.17,s))+.1*smooth(.9,1,s), d*bz);
+  }
+  function stand(o,s,t,g=0,b=0){
     const q=s*100, i=Math.min(99,Math.floor(q)); o.lerpVectors(tall[i],tall[i+1],q-i);
     o.x=Math.sin(t*4.5)*.09*(1-smooth(.1,.6,s))+Math.sin(t*3-s*5)*.08*smooth(.65,1,s);
+    if (g>.001){                                         // the boogie: hips one way, shoulders the other, a bob on every beat
+      const w=swayAt(b), hips=Math.exp(-Math.pow((s-.5)/.15,2)), top=1-smooth(.12,.4,s);
+      o.x=lerp(o.x,w*(.2*hips-.1*top)+.22*w*smooth(.75,1,s),g); o.y*=1-.085*g*Math.pow(Math.abs(Math.cos(Math.PI*b)),2)*(1-smooth(.5,.7,s));
+    }
   }
 
   const fins=new THREE.InstancedMesh(cone,mane,30); fins.frustumCulled=false; body.add(fins);
@@ -386,25 +400,29 @@ function makeDragon(){
     const m=new THREE.Mesh(new THREE.IcosahedronGeometry(1,0),new THREE.MeshBasicMaterial({color:'#ffb02e',transparent:true}));
     m.visible=false; m.userData={life:0,v:V()}; sparkGroup.add(m); sparks.push(m);
   }
-  const mix={chase:0,nap:0,stand:0}, LEGYAW=(i)=>Math.atan2(T[i].x,T[i].z);
+  const mix={chase:0,nap:0,stand:0,ribbon:0,worm:0}, LEGYAW=(i)=>Math.atan2(T[i].x,T[i].z);
   const trail=[], late=[], was=P.map(()=>V()), LAG=.8, NECK=.62; let bend=0, stride=1, glance=0, eyes2=0, lids=0;
+  let groove=0, sprinkle=0; const hold=V();
   let next=0, phase=0, go=1, fun=0, puff=0;
   const hot=new THREE.Color('#ffe27a'), cool=new THREE.Color('#e0401a'), dir=V(), quat=new THREE.Quaternion(), m4=new THREE.Matrix4(), one=V();
 
   const D={ root,body,head,sparkGroup,speed:0,fire:0,spin:0,dance:0,look:0,rise:0,
-    walk:0,stride:1,gaze:0,rel:0,ground:0,quick:0,hop:0,pose:'',yawn:0,shut:0,chaseAt:0,    // set by the state machine: walking pose, moving legs, eyes on you, where you are (radians from straight ahead)
+    walk:0,stride:1,gaze:0,rel:0,ground:0,quick:0,hop:0,pose:'',yawn:0,shut:0,chaseAt:0,kind:'corkscrew',danceLen:1,pop:false,    // set by the state machine: walking pose, moving legs, eyes on you, where you are (radians from straight ahead)
     update(dt,t){
       this.dance=Math.max(0,this.dance-dt);
       const air=smooth(.08,.4,root.position.y);
-      go=lerp(go,Math.max(air,this.walk),dt*(this.quick?11:3.2)); eyes2=lerp(eyes2,this.gaze,dt*5); stride=lerp(stride,Math.max(air,this.stride),dt*5); fun=lerp(fun,this.dance>0?1:0,dt*2.6);
-      for (const k in mix) mix[k]=lerp(mix[k],this.pose===k?1:0,dt*(k==='nap'?2.2:5.5));
+      go=lerp(go,Math.max(air,this.walk),dt*(this.quick?11:3.2)); eyes2=lerp(eyes2,this.gaze,dt*5); stride=lerp(stride,Math.max(air,this.stride),dt*5); fun=lerp(fun,this.dance>0&&this.kind==='corkscrew'?1:0,dt*2.6);
+      const b=(this.danceLen-this.dance)*BEATS; groove=lerp(groove,this.dance>0&&this.kind==='boogie'?1:0,dt*5);
+      for (const k in mix) mix[k]=lerp(mix[k],this.pose===k?1:0,dt*(k==='nap'?2.2:k==='ribbon'?3.2:5.5));
       plump=lerp(1.28,1,smooth(0,1,Math.max(go,fun)));
       phase+=dt*Math.max(3*stride,Math.min(24,waveRate(this.ground))*Math.max(stride,this.quick));
       for (let i=0;i<N;i++){
         const s=i/(N-1); coil(A,s,t); run(B,s,phase); A.lerp(B,smooth(0,1,go));
         if (mix.chase>.001){ ring(B,s,Math.PI/2-this.chaseAt); A.lerp(B,smooth(0,1,mix.chase)); }
         if (mix.nap>.001){ curl(B,s,t); A.lerp(B,smooth(0,1,mix.nap)); }
-        if (mix.stand>.001){ stand(B,s,t); A.lerp(B,smooth(0,1,mix.stand)); }
+        if (mix.stand>.001){ stand(B,s,t,groove,b); A.lerp(B,smooth(0,1,mix.stand)); }
+        if (mix.ribbon>.001){ ribbon(B,s,b); A.lerp(B,smooth(0,1,mix.ribbon)); }
+        if (mix.worm>.001){ worm(B,s,b); A.lerp(B,smooth(0,1,mix.worm)); }
         if (fun>.001){ dance(B,s,t*3); A.lerp(B,smooth(0,1,fun)); }
         P[i].copy(A);
       }
@@ -460,14 +478,14 @@ function makeDragon(){
         L.shin.position.set(L.side*.02,-.09,.01).lerp(A.addScaledVector(one,len/2),1-k); L.shin.scale.set(lerp(.05,.026,k),lerp(len*.6,.05,k),lerp(.052,.028,k));
       }
 
-      if (mix.stand>.01) for (const L of legs) if (L.front){    // arms up, waving
-        const w=smooth(0,1,mix.stand); qa.setFromAxisAngle(one.set(0,0,1),L.side*(2.35+Math.sin(t*11+L.side)*.42)); L.g.quaternion.slerp(qa,w); L.g.scale.setScalar(1+.45*w);
+      if (mix.stand>.01) for (const L of legs) if (L.front){    // arms up: waving, or pointing on the beat
+        const w=smooth(0,1,mix.stand); qa.setFromAxisAngle(one.set(0,0,1),L.side*lerp(2.35+Math.sin(t*11+L.side)*.42, 1.75+1.0*clamp(L.side*swayAt(b)*1.6,-1,1), groove)); L.g.quaternion.slerp(qa,w); L.g.scale.setScalar(1+.45*w);
         L.foot.position.lerp(one.set(0,-.17,.02),w); L.thigh.scale.lerp(one.set(.05,.08,.055),w);
         L.shin.position.lerp(one.set(0,-.1,.01),w); L.shin.scale.lerp(one.set(.032,.07,.034),w); L.shin.quaternion.slerp(qb.identity(),w);
       } else L.g.scale.setScalar(1); else for (const L of legs) L.g.scale.setScalar(1-(L.front?.35:.22)*mix.nap);
 
       // Wings: spread in the air, folded on the ground, with a stretch every so often
-      const stretch=smooth(0,.6,t%9)*(1-smooth(1.5,2.3,t%9))*(1-go)*.75*(1-mix.nap), wave=mix.stand;
+      const stretch=smooth(0,.6,t%9)*(1-smooth(1.5,2.3,t%9))*(1-go)*.75*(1-mix.nap), wave=Math.max(mix.stand*(1-.75*groove),mix.ribbon*.8);
       open=lerp(open,Math.max(air,fun,stretch,this.quick*.8,wave,this.yawn*.7),dt*(this.quick?14:6)); beat+=dt*(3+air*(this.rise>-.1?9:3)+(fun+wave)*7);
       const flap=Math.sin(beat);
       for (const w of wings){
@@ -481,17 +499,22 @@ function makeDragon(){
 
       this.spin=Math.max(0,this.spin-dt*.9);
       body.rotation.y=(1-Math.cos(this.spin*Math.PI))/2*Math.PI*2;
-      head.position.copy(P[0]).add(one.set(0,.035,.03));
+      head.position.copy(P[0]).add(one.set(0,.035*(1-mix.ribbon),.03*(1-mix.ribbon))); head.rotation.set(hold.x,hold.y,hold.z);
       glance=lerp(glance,this.look,dt*4); // While moving, her nose swings into each bend just ahead of her body
-      const swing=go*(1-eyes2)*(1-fun)*(1-mix.nap)*(1-mix.stand); head.rotation.y=bend+glance-Math.cos(phase)*.42*swing*(1-mix.chase)
+      const swing=go*(1-eyes2)*(1-fun)*(1-mix.nap)*(1-mix.stand)*(1-mix.ribbon)*(1-mix.worm); head.rotation.y=bend+glance-Math.cos(phase)*.42*swing*(1-mix.chase)
         -wrap(this.chaseAt/RAD)*RAD*mix.chase+(NAP-Math.PI/2)*mix.nap;
-      head.rotation.z=Math.sin(t*.9)*.07*(1-go)+Math.sin(phase)*.1*swing;
+      head.rotation.z=Math.sin(t*.9)*.07*(1-go)+Math.sin(phase)*.1*swing-swayAt(b)*.28*groove;
       // At rest it looks up at whoever is holding the phone
       head.rotation.x=lerp(head.rotation.x,this.fire>0?-.45:this.yawn>0?-.38-.45*this.yawn:this.pose==='nap'?.16:(-.38*Math.max(1-go,this.gaze)+Math.sin(t*1.3)*.05),dt*5);
       jaw.rotation.x=lerp(jaw.rotation.x,this.fire>0?.6:.05+.95*this.yawn,dt*10);
       const bl=t%3.7; lids=lerp(lids,Math.max(this.shut,smooth(.2,.7,this.yawn)),dt*7); eyes.scale.y=Math.max(.08,(bl<.14?.1:1)*(1-lids)); closed.visible=lids>.75; eyes.visible=!closed.visible;
       whiskers.forEach(({w,s})=>{ w.rotation.set(Math.sin(t*2+s)*.12,s*go*.7,Math.sin(t*1.6+s*.6)*.16); });
 
+      hold.set(head.rotation.x,head.rotation.y,head.rotation.z);
+      if (mix.ribbon>.01){ m4.makeBasis(S[0],U[0],T[0]); qb.setFromRotationMatrix(m4); head.quaternion.slerp(qb,smooth(0,1,mix.ribbon)); }      // nose first along the ribbon
+      const spark=(p,x,y,z,life)=>{ const q=sparks[next++%sparks.length]; q.visible=true; q.userData.life=life; q.position.copy(p); body.localToWorld(q.position); q.userData.v.set(x,y,z).multiplyScalar(Z); };
+      if (mix.ribbon>.5){ sprinkle+=dt*26; while (sprinkle>1){ sprinkle--; spark(P[e],(Math.random()-.5)*.3,.1+Math.random()*.2,(Math.random()-.5)*.3,.8); } }
+      if (this.pop){ this.pop=false; body.updateWorldMatrix(true,false); one.set(0,.9,0); for (let i=0;i<46;i++){ const a=i/46*Math.PI*2, k=.9+Math.random()*.9; spark(one,Math.cos(a)*k,.5+Math.random()*1.1,Math.sin(a)*k,1); } }
       if (this.fire>0){
         this.fire-=dt; head.updateWorldMatrix(true,false); head.getWorldQuaternion(quat); puff+=dt*80;
         while (puff>1){ puff--;
@@ -510,7 +533,8 @@ function makeDragon(){
   // For tests: the body line and feet, in the dragon's own units
   D.shape=()=>({ line:P.map(p=>p.toArray()), feet:legs.map(L=>{ L.g.updateMatrix(); return {front:L.front,side:L.side,at:L.foot.position.clone().applyMatrix4(L.g.matrix).toArray()}; }) });
   D.shift=a=>{ for (const q of trail) q[1]+=a; };
-  D.heal=()=>{ go=1; phase=fun=puff=glance=eyes2=lids=open=beat=0; stride=plump=1; D.dance=D.fire=D.spin=0; head.rotation.set(0,0,0); jaw.rotation.set(0,0,0); D.reset(); };
+  D.start=kind=>{ D.kind=kind; D.dance=D.danceLen={boogie:8,ribbon:7.5,worm:7.5,corkscrew:5}[kind]; D.fire=kind==='corkscrew'?3:0; };
+  D.heal=()=>{ hold.set(0,0,0); go=1; groove=sprinkle=phase=fun=puff=glance=eyes2=lids=open=beat=0; stride=plump=1; D.dance=D.fire=D.spin=0; head.rotation.set(0,0,0); jaw.rotation.set(0,0,0); D.reset(); };
   D.reset=()=>{ trail.length=0; bend=glance=0; for (const k in mix) mix[k]=0; };
   D.mix=mix; D.eyesOpen=()=>eyes.visible?eyes.scale.y:0;
   D.walking=()=>go;
@@ -611,9 +635,14 @@ function checkArrival(){
   near=0;
   if (g.corner){ via++; say('Turn here! Follow me.'); takeOff(); } else arrive();
 }
+const DANCES=['boogie','ribbon','worm'];
+const party=kind=>{ flying=0; D.start(kind); };
 function arrive(){
   if (arrived||!stop()) return;
-  arrived=true; keepDest(); flying=0; D.dance=5; D.fire=3;
+  arrived=true; keepDest(); flying=0;
+  // A different dance each time, and the big corkscrew for the last stop of a tour
+  if (STOPS.length) party(idx===stops.length-1&&stops.length>1?'corkscrew':DANCES[idx%3]);
+  else { const n=(+store.get('dances')||0)%3; party(DANCES[n]); store.set('dances',n+1); }
   say(stop().arrive||'We made it!',8000); navigator.vibrate?.([80,60,160]); dock();
 }
 function nextStop(){
@@ -928,12 +957,20 @@ function animate(dt,guiding,way){
   const S=STATES[state];
   D.walk = state==='turnAround'&&stateT>TURN_FOR*.62&&!n.mustMove ? 0 : S.walk;
   D.quick=S.quick||0; D.hop=state==='setOff'?.2*Math.sin(Math.PI*clamp(stateT/SPRING,0,1)):0;
-  D.pose=S.pose||''; D.shut=S.shut||0;
+  D.pose=S.pose||'';
+  if (state==='celebrate'&&D.kind!=='corkscrew'){
+    const at=D.danceLen-D.dance, left=D.dance, was=at-dt, hit=m=>was<m&&at>=m;
+    D.pose = D.kind==='boogie'||left<(D.kind==='worm'?1.9:1.2) ? 'stand' : D.kind;            // they all end on their feet: ta-da!
+    if (D.kind==='boogie'&&(hit(3)||hit(6))) D.spin=1;
+    if (hit(D.danceLen-(D.kind==='worm'?1.5:1.1))) D.pop=true;
+    if (D.kind!=='ribbon'&&hit(D.danceLen-1.3)) D.fire=1.1;
+  } D.shut=S.shut||0;
   D.yawn=state==='yawn'?smooth(.2,.9,stateT)*(1-smooth(1.7,2.3,stateT)):0;
   if (state==='tailChase'){ D.chaseAt=Math.PI*6*smooth(.1,CHASE_FOR-.5,stateT); D.ground=stateT<CHASE_FOR-.6?1:.3; } else if (D.mix.chase<.01) D.chaseAt=0;   // three times round
   if (state==='sleep'&&stateT%5<dt*1.5) say('z z z',3200);
   // At a corner she glances down the new street, then back at you
-  D.stride=S.stride; D.gaze=state==='point'&&stateT%4.5>3?0:S.gaze;
+  const upright=state==='celebrate'&&D.pose==='stand'; if (upright) D.walk=0;
+  D.stride=S.stride; D.gaze=state==='celebrate'&&D.pose==='ribbon'?0:state==='point'&&stateT%4.5>3?0:S.gaze;
   D.rel=rel*RAD;
   if (state==='point'&&stateT>7) D.walk=0;                       // waiting for the light: she sits
   D.look = state==='sit'&&guiding&&stateT%6>4.4 ? 1.1 : 0;       // a glance down the route now and then
@@ -1086,6 +1123,7 @@ function showMarks(on){ marks.visible=on; if(on&&anchor) marks.position.copy(anc
 // The engine takes the main flat surface it sees at the start as the ground, which can be a bed or a table
 $('groundBtn').onclick=()=>{ if (rec) return; groundY=0; was0=null; streetFor=0; yawAge=0; yawOff=null; floorY=null; if (engine==='8th wall'){ window.XR8.XrController.recenter(); trackOK=false; wokeAt=clock; }
   anchor=null; placed=false; $('debug').hidden=true; say('Aim at the actual floor, then hold still.'); };
+let danceN=0; $('danceBtn').onclick=()=>{ if (D.dance<=0&&!rec){ $('debug').hidden=true; party(DANCES[danceN++%3]); } };
 $('marksBtn').onclick=()=>showMarks(!marks.visible);
 
 /* ---------- recorder: a short scripted test on the phone ---------- */
@@ -1305,6 +1343,7 @@ function startSim(){
   addEventListener('pointermove',e=>{ if(e.buttons&1 && e.target.id==='stage'){ camHeading=wrap(camHeading-e.movementX*.15); simPitch=clamp(simPitch+e.movementY*.0025,-1,.8); } });
   $('simDark').onchange=e=>city.night(e.target.checked);
   $('simFly').onclick=takeOff;
+  document.querySelectorAll('[data-dance]').forEach(b=>{ b.onclick=()=>{ if (D.dance<=0) party(b.dataset.dance); }; });
   $('simNap').onclick=()=>{ if (state==='sit') setState(chased?'yawn':'tailChase'); };
   $('simJump').onclick=()=>{ const g=stop(); if(!g) return say('Pick a spot first.'); simPos=g.route?pathAt(g.route,g.route.total-CFG.arriveM-15):project(g,bearing(g,simPos),CFG.arriveM+15); if (g.route) g.route.done=g.route.total-CFG.arriveM-15; pos=null; gotFix({...simPos,acc:8}); };
 }
@@ -1428,7 +1467,7 @@ $('go').onclick=async()=>{
   }
 };
 if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,camHeading,arrived,yawOff,mode,stops}),headingOf,onOri,set:(p,h)=>{pos=p;camHeading=h;},
-  footstep, onAccel, engine:()=>engine, floor:()=>[floorY,groundY], jumps:()=>jumps, comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
+  footstep, onAccel, engine:()=>engine, floor:()=>[floorY,groundY], jumps:()=>jumps, party, arrive, comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
   // For test/anchor.js: a camera with no screen, so placement can be tested on its own
   at(lat,lng){ simPos={lat,lng}; pos=null; }, openReplay, startRec, grade, recFile:()=>lastFile, inFrame(){                       // true if every point of her is really on screen
     D.root.updateMatrixWorld(true); camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert(); const q=new THREE.Vector3(); let ok=true;
