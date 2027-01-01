@@ -333,6 +333,11 @@ def main():
         except Exception: ok = False
         check('and sits when you stop', ok, g.evaluate('__t.state()'))
 
+        # Phones draw more frames than they get positions for. Time must not go missing in between.
+        rate = g.evaluate('''async()=>{ const P=XRFrame.prototype, was=P.getViewerPose, seen=new WeakMap(); let n=0; P.getViewerPose=function(s){ if(!seen.has(this)) seen.set(this,n++%3===0); return seen.get(this)?was.call(this,s):null; };
+            await new Promise(r=>setTimeout(r,500)); const a=__t.time(), b=performance.now(); await new Promise(r=>setTimeout(r,5000)); const q=(__t.time()-a)*1000/(performance.now()-b); P.getViewerPose=was; return [Math.round(q*100),n]; }''')
+        check('keeps real time when the phone skips positions', rate[0] >= 90 and rate[1] > 10, f'her clock runs at {rate[0]}% ({rate[1]} frames)')
+
         check('no errors on any page', not errors, '; '.join(errors[:3]))
         b.close()
     bad = results.count(False)

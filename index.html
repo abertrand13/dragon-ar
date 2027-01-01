@@ -151,7 +151,7 @@ const CFG = {
 };
 /* =========================================================================== */
 
-const VERSION = '28';                 // set by ship.sh
+const VERSION = '29';                 // set by ship.sh
 const $ = id => document.getElementById(id);
 $('ver').textContent = `Version ${VERSION}`;
 // Phones hang on to old copies. If a newer version is live, load it (only before the dragon is awake).
@@ -1244,12 +1244,13 @@ async function shareFile(f){
 /* ---------- walk log: what happened on the last walk, kept on this phone until you choose to send it ---------- */
 const LOG={rows:[],gps:[],notes:[],lastRow:0,lastSave:0,id:0}, r2=x=>x==null||!Number.isFinite(x)?null:Math.round(x*100)/100;
 // How smoothly it's running: frames a second, the longest gap, and how long our own work and drawing take
-const FPS={n:0,t0:0,last:0,gap:0,work:0,draw:0,text:'measuring…'};
-function timed(now,work,draw){
+const FPS={n:0,t0:0,last:0,gap:0,work:0,draw:0,moves:0,clk:0,text:'measuring…'};
+function timed(now,work,draw,moved){
+  if (moved) FPS.moves++; if (!FPS.t0) FPS.clk=clock;
   if (FPS.last) FPS.gap=Math.max(FPS.gap,now-FPS.last); FPS.last=now; FPS.n++; FPS.work+=work; FPS.draw+=draw; if (!FPS.t0) FPS.t0=now;
   if (now-FPS.t0<2000) return;
-  const f=[FPS.n*1000/(now-FPS.t0),FPS.gap,FPS.work/FPS.n,FPS.draw/FPS.n].map(x=>Math.round(x*10)/10); FPS.text=`${f[0]}/s, worst gap ${Math.round(f[1])} ms (hers ${f[2]}, drawing ${f[3]})`;
-  note('fps',f); FPS.n=FPS.gap=FPS.work=FPS.draw=0; FPS.t0=now;
+  const f=[FPS.n*1000/(now-FPS.t0),FPS.gap,FPS.work/FPS.n,FPS.draw/FPS.n,FPS.moves*1000/(now-FPS.t0),(clock-FPS.clk)*1e5/(now-FPS.t0)].map(x=>Math.round(x*10)/10); FPS.text=`${Math.round(f[0])}/s, she moves ${Math.round(f[4])}/s\nher clock ${Math.round(f[5])}% of real time\ncost      hers ${f[2]} ms, drawing ${f[3]} ms`;
+  note('fps',f); FPS.n=FPS.gap=FPS.work=FPS.draw=FPS.moves=0; FPS.t0=now; FPS.clk=clock;
 }
 const note=(k,v)=>{ if (!SIM&&mode) LOG.notes.push([r2(clock),k,v]); };
 function logWalk(){
@@ -1306,8 +1307,10 @@ async function runArcore(session){
   try { const eyes=await session.requestReferenceSpace('viewer'); floor=await session.requestHitTestSource({space:eyes,offsetRay:new XRRay({x:0,y:0,z:0,w:1},{x:0,y:-.45,z:-1,w:0})}); } catch(e){ console.warn('no floor finding:',e.message); }
   let last=performance.now(), begun; const started=new Promise(ok=>{ begun=ok; });
   r.setAnimationLoop((now,frame)=>{
-    const n=performance.now(), dt=(n-last)/1000; last=n; const space=r.xr.getReferenceSpace(), pose=frame&&space&&frame.getViewerPose(space);
+    const n=performance.now(), space=r.xr.getReferenceSpace(), pose=frame&&space&&frame.getViewerPose(space);
     if (pose){
+      // Phones draw more often than they get a new position. Time spent on the frames in between still counts, or she'd live in slow motion.
+      const dt=(n-last)/1000; last=n;
       const t=pose.transform, w=pose.views[0]; cam.position.copy(t.position); cam.quaternion.copy(t.orientation); cam.scale.set(1,1,1);
       cam.projectionMatrix.fromArray(w.projectionMatrix); cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert(); trackOK=!pose.emulatedPosition; trackWhy=trackOK?'':'searching';
       if (floor) for (const h of frame.getHitTestResults(floor)){
@@ -1315,8 +1318,8 @@ async function runArcore(session){
         if (flat.elements[5]>.93&&below>.9&&below<2){ floorY=floorY==null?y:lerp(floorY,y,Math.abs(y-floorY)>.25?.02:.08); break; }      // level, and as far down as pavement would be: not a bed or a table
       }
       tick(dt); begun();
-    } else trackOK=false;
-    const n2=performance.now(); r.render(sc,cam); timed(n,n2-n,performance.now()-n2);
+    } else if (n-last>250) trackOK=false;
+    const n2=performance.now(); r.render(sc,cam); timed(n,n2-n,performance.now()-n2,!!pose);
   });
   await timeout(started,15000,'the camera view did not start');
 }
@@ -1534,7 +1537,7 @@ $('go').onclick=async()=>{
   }
 };
 if (Q.has('test')) window.__t={D,cam:()=>camera,tick:n=>tick(n),st:()=>({pos,camHeading,arrived,yawOff,mode,stops}),headingOf,onOri,set:(p,h)=>{pos=p;camHeading=h;},
-  footstep, onAccel, engine:()=>engine, floor:()=>[floorY,groundY], jumps:()=>jumps, party, arrive, checkArrival, comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
+  footstep, onAccel, engine:()=>engine, floor:()=>[floorY,groundY], fps:()=>FPS.text, jumps:()=>jumps, party, arrive, checkArrival, comeHere, glitches:()=>glitches, guide, state:()=>state, time:()=>clock, STATES, noFly(){ nextFly=1e9; }, calm(on){ calm=on; }, 
   // For test/anchor.js: a camera with no screen, so placement can be tested on its own
   at(lat,lng){ simPos={lat,lng}; pos=null; }, openReplay, startRec, grade, recFile:()=>lastFile, inFrame(){                       // true if every point of her is really on screen
     D.root.updateMatrixWorld(true); camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert(); const q=new THREE.Vector3(); let ok=true;
