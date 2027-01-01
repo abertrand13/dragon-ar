@@ -157,6 +157,13 @@ def main():
             if 'light' in name: check(f'corner, {name}: stays where you can see her', x['visible_while_waiting_pct'] >= 90, f"{x['visible_while_waiting_pct']}%")
             if 'miss' in name: check(f'corner, {name}: lets it go, then says so', 'rushAhead' in x['states']); continue
             check(f'corner, {name}: back in front soon after you turn', x['back_in_front_s'] is not None and x['back_in_front_s'] < (17 if 'light' in name else 5) and x['leads_new_street_pct'] >= 70, f"{x['back_in_front_s']} s, then {x['leads_new_street_pct']}%")
+        for name, x in js('door.js').items():
+            if 'past the door' in name: check('door, walk straight past: no dance, then calls you back', not x['danced'] and 'wave' in x['states'], x['states'][-60:]); continue
+            if 'street over' in name: check('door, one street over: she is not fooled', not x['danced'] and x['excited_m'] is None); continue
+            if 'mid-dance' in name: check('door, walk away mid-dance: she stays and finishes', x['danced'] and x['moved_while_dancing_m'] < .2, x['moved_while_dancing_m']); continue
+            check(f'door, {name}: dances once you have stopped, facing you', x['danced'] and x['stopped_s'] is not None and 1 < x['danced_after_stop_s'] < 7 and x['facing_off_deg'] < 25, f"{x['danced_after_stop_s']} s after you stop")
+            check(f'door, {name}: whole dance at a good distance, in the picture', 2.3 < x['dance_dist_m'] < 6.3 and x['in_frame'] >= 95 and x['moved_while_dancing_m'] < .2, f"{x['dance_dist_m']} m away, {x['in_frame']}%")
+            if 'GPS' not in name: check(f'door, {name}: excited about 80 feet out, runs ahead at about 35', 20 <= x['excited_m'] <= 26 and 9 <= x['ran_m'] <= 12, f"{x['excited_m']} m, {x['ran_m']} m")
         for name, x in js('ahead.js').items():
             check('straight ahead of you: ' + name, x['worst_deg_off_line'] < 8, x)
         for name, x in js('framing.js').items():
@@ -229,10 +236,10 @@ def main():
         g.keyboard.down('w'); g.wait_for_timeout(3000); g.keyboard.up('w')
         num = lambda s: float(re.search(r'[\d.]+', s)[0])
         check('walking brings the target closer', num(g.inner_text('#dist')) < num(d0), f"{d0} to {g.inner_text('#dist')}")
-        g.evaluate("document.getElementById('simJump').click()"); g.keyboard.down('Shift'); g.keyboard.down('w')
+        g.evaluate("document.getElementById('simJump').click()"); g.keyboard.down('w'); g.wait_for_function("__t.state()=='toDoor'||__t.state()=='atDoor'", timeout=30000); check('no dance while you are still walking', g.evaluate('__t.D.dance') <= 0); g.keyboard.up('w')
         try: g.wait_for_selector('#dock >> text=Again', timeout=20000); check('arriving sets off the finale', g.evaluate('__t.D.dance') > 0)
         except Exception: check('arriving sets off the finale', False, g.inner_text('#dist'))
-        g.keyboard.up('w'); g.keyboard.up('Shift'); g.click('#dock >> text=Again'); check('can start over', g.inner_text('#dist') == 'Pick a spot')
+        g.click('#dock >> text=Again'); check('can start over', g.inner_text('#dist') == 'Pick a spot')
 
         print('Tour (two stops, one corner)')
         M = 1 / 111195
@@ -241,14 +248,20 @@ def main():
         put = lambda m: (g.evaluate("m=>{const r=__t;r.at(40.7+m/111195,-74)}", m), g.wait_for_timeout(2600))
         check('starts by heading to the corner', 'Corner' in g.inner_text('#sub'), g.inner_text('#sub'))
         put(100); check('after the corner, heads to the stop', g.inner_text('#sub') == 'One', g.inner_text('#sub'))
-        put(200); check('arrives at stop one', g.evaluate('__t.st().arrived'))
+        put(200)
+        try: g.wait_for_function('__t.st().arrived', timeout=20000)
+        except Exception: pass
+        check('arrives at stop one', g.evaluate('__t.st().arrived'), g.evaluate('__t.state()'))
         try: g.wait_for_function("__t.state()==='sleep'", timeout=40000)
         except Exception: pass
         a = g.evaluate('__t.anchorAt()'); g.keyboard.down('ArrowRight'); g.wait_for_timeout(900); g.keyboard.up('ArrowRight'); g.wait_for_timeout(2500)
         check('waits asleep by the door while you wander', g.evaluate('__t.state()') == 'sleep' and math.dist(a, g.evaluate('__t.anchorAt()')) < .01, g.evaluate('__t.state()'))
         g.click('text=Next stop'); g.wait_for_timeout(1500); check('wakes up for the next stop', g.evaluate('__t.state()') != 'sleep', g.evaluate('__t.state()'))
         check('moves on to stop two', g.inner_text('#sub').endswith('Two'), g.inner_text('#sub'))
-        put(400); check('the last stop gets the big corkscrew', g.evaluate('__t.D.kind') == 'corkscrew', g.evaluate('__t.D.kind')); g.click('text=Finish'); g.wait_for_timeout(300); check('finishes the tour', 'whole tour' in g.inner_text('#bubble'))
+        put(400)
+        try: g.wait_for_function('__t.st().arrived', timeout=20000)
+        except Exception: pass
+        check('the last stop gets the big corkscrew', g.evaluate('__t.D.kind') == 'corkscrew', g.evaluate('__t.D.kind')); g.click('text=Finish'); g.wait_for_timeout(300); check('finishes the tour', 'whole tour' in g.inner_text('#bubble'))
 
         print('Map and walking routes')
         g = page(); g.click('#go'); settle_on = lambda: g.wait_for_function("__t.state()==='sit'"); settle_on()
